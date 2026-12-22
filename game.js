@@ -1954,7 +1954,7 @@
 
   // Checks if tiles + jinCode form a valid winning hand (meldsNeeded * 3 + 2).
   // Returns best winning classification object, or null if not winning.
-  function checkWinningHand(handTiles, openMelds, jinCode, isSelfDraw, isQiangJin = false) {
+  function checkWinningHand(handTiles, openMelds, jinCode, isSelfDraw, isQiangJin = false, allowSanJinDao = true) {
     const meldsNeeded = 5 - openMelds.length;
     if (handTiles.length !== meldsNeeded * 3 + 2) return null;
 
@@ -1982,8 +1982,8 @@
       isJinQue = true;
     }
 
-    // 3. San Jin Dao (Three Golds instant win — self-draw/natural turn only!)
-    const isSanJinDao = (jins >= 3 && isSelfDraw);
+    // 3. San Jin Dao (Three Golds instant win — natural self-draw/hold only, never by borrowing the Jin indicator!)
+    const isSanJinDao = (jins >= 3 && isSelfDraw && allowSanJinDao);
 
     // 4. Standard win (using natural pair or 1 tile + 1 Jin pair)
     const isStandard = canWinWithExactJins(counts, jins);
@@ -3091,7 +3091,8 @@
     // Check non-dealers for Qiang Jin (first-turn win by taking in the flipped Jin tile as their 17th tile!)
     for (let off = 1; off <= 3; off++) {
       const s = (state.dealerSeat + off) % 4;
-      const qjWin = checkWinningHand(state.hands[s].concat([indicator]), state.melds[s], state.jinCode, true, true);
+      // Non-dealer Qiang Jin: may borrow flipped Jin indicator ONLY to complete a real hand, NOT San Jin Dao!
+      const qjWin = checkWinningHand(state.hands[s].concat([indicator]), state.melds[s], state.jinCode, true, true, false);
       if (!qjWin) continue;
       state.activeSeat = s;
       updateRemainingWallUI();
@@ -4549,6 +4550,10 @@
 
     broadcast(msg) {
       if (this.role !== 'host') return;
+      if (this.ws && this.ws.readyState === 1) {
+        try { this.ws.send(JSON.stringify({ _broadcast: true, msg })); } catch (_) {}
+        return;
+      }
       for (const conn of this.peerConns.values()) {
         this.safeSend(conn, msg);
       }
@@ -4654,6 +4659,10 @@
     },
 
     resetToSolo() {
+      if (this.ws) {
+        try { this.ws.close(1000, 'leave'); } catch (_) {}
+      }
+      this.ws = null;
       if (this.peer) {
         try { this.peer.destroy(); } catch (_) {}
       }
@@ -4696,34 +4705,63 @@
     }
   }
 
+  // Paste your deployed Cloudflare Worker URL here once deployed so everyone uses wss:// automatically!
+  const DEFAULT_RELAY_URL = '';
+
+  function normalizeRelayUrl(raw) {
+    let s = String(raw || '').trim().replace(/\/+$/, '');
+    if (!s) return '';
+    if (/^https:\/\//i.test(s)) s = 'wss://' + s.slice(8);
+    else if (/^http:\/\//i.test(s)) s = 'ws://' + s.slice(7);
+    else if (!/^wss?:\/\//i.test(s)) s = 'wss://' + s;
+    return s;
+  }
+
+  function getActiveRelayUrl() {
+    const param = new URLSearchParams(location.search).get('relay');
+    if (param) return normalizeRelayUrl(param);
+    const inp = document.getElementById('mp-relay-url');
+    const fromBox = inp && inp.value ? normalizeRelayUrl(inp.value) : '';
+    return fromBox || normalizeRelayUrl(DEFAULT_RELAY_URL);
+  }
+
+  function makeHostRelayConn(ws, peerId) {
+    return {
+      peer: peerId,
+      open: true,
+      send(msg) {
+        if (ws.readyState === 1) ws.send(JSON.stringify({ _to: peerId, msg }));
+      },
+      once(ev, fn) { if (ev === 'open') fn(); },
+      close() { this.open = false; },
+    };
+  }
+
+  function makeGuestRelayConn(ws) {
+    return {
+      peer: 'HOST',
+      open: true,
+      send(msg) {
+        if (ws.readyState === 1) ws.send(JSON.stringify(msg));
+      },
+      once(ev, fn) { if (ev === 'open') fn(); },
+      close() { this.open = false; try { ws.close(); } catch (_) {} },
+    };
+  }
+
   function buildPeerConfig() {
-    const iceServers = [...PEER_STUN_SERVERS];
-    const urlEl = document.getElementById('mp-turn-url');
-    const userEl = document.getElementById('mp-turn-user');
-    const passEl = document.getElementById('mp-turn-pass');
-    const tUrl = (urlEl && urlEl.value || '').trim();
-    if (tUrl) {
-      const entry = { urls: tUrl };
-      const u = (userEl && userEl.value || '').trim();
-      const p = (passEl && passEl.value || '').trim();
-      if (u) entry.username = u;
-      if (p) entry.credential = p;
-      iceServers.push(entry);
-      try { localStorage.setItem('peony_turn_cfg', JSON.stringify({ urls: tUrl, username: u, credential: p })); } catch (_) {}
-      mpLog(`Using custom TURN: ${tUrl}`);
-    }
-    return { debug: 1, config: { iceServers } };
+    return { debug: 1, config: { iceServers: [...PEER_STUN_SERVERS] } };
   }
 
   try {
-    const savedTurn = JSON.parse(localStorage.getItem('peony_turn_cfg') || 'null');
-    if (savedTurn && savedTurn.urls) {
-      const uEl = document.getElementById('mp-turn-url');
-      const nEl = document.getElementById('mp-turn-user');
-      const pEl = document.getElementById('mp-turn-pass');
-      if (uEl) uEl.value = savedTurn.urls;
-      if (nEl && savedTurn.username) nEl.value = savedTurn.username;
-      if (pEl && savedTurn.credential) pEl.value = savedTurn.credential;
+    const urlRelay = new URLSearchParams(location.search).get('relay');
+    const savedRelay = urlRelay || localStorage.getItem('peony_relay_url') || DEFAULT_RELAY_URL;
+    const rEl = document.getElementById('mp-relay-url');
+    if (rEl && savedRelay) rEl.value = savedRelay;
+    if (rEl) {
+      rEl.addEventListener('change', () => {
+        try { localStorage.setItem('peony_relay_url', normalizeRelayUrl(rEl.value)); } catch (_) {}
+      });
     }
   } catch (_) {}
 
@@ -4791,9 +4829,11 @@
     return peerJsLoadPromise;
   }
 
-  // Keep iOS Safari lobby WebRTC/signaling alive across brief app switches
+  // Keep iOS Safari lobby WebSocket/WebRTC alive across brief app switches
   setInterval(() => {
-    if (net.role === 'guest' && net.hostConn && net.hostConn.open) {
+    if (net.ws && net.ws.readyState === 1) {
+      try { net.ws.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+    } else if (net.role === 'guest' && net.hostConn && net.hostConn.open) {
       net.safeSend(net.hostConn, { type: 'ping' });
     } else if (net.role === 'host') {
       net.broadcast({ type: 'ping' });
@@ -4808,9 +4848,8 @@
   });
 
   window.addEventListener('beforeunload', () => {
-    if (net.peer) {
-      try { net.peer.destroy(); } catch (_) {}
-    }
+    if (net.ws) { try { net.ws.close(1000, 'unload'); } catch (_) {} }
+    if (net.peer) { try { net.peer.destroy(); } catch (_) {} }
   });
 
   function setMpStatus(msg, isErr = false) {
@@ -4835,7 +4874,183 @@
     }).join('');
   }
 
+  async function hostCreateRoomRelay(relayBase, retryCount = 0) {
+    const goBtn = document.getElementById('btn-mp-go');
+    const name = (document.getElementById('mp-name').value || 'Host').trim().slice(0, 14) || 'Host';
+    const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🎀';
+    if (goBtn) goBtn.disabled = true;
+    net.resetToSolo();
+    const pin = String(1000 + Math.floor(Math.random() * 9000));
+    const codeInfo = normalizeRoomCode(pin);
+    mpDiagLines.length = 0;
+    mpLog(`Relay host: ${relayBase}/room/${codeInfo.display}`);
+    setMpStatus(`Opening relay room ${codeInfo.display}...`);
+
+    try { localStorage.setItem('peony_relay_url', relayBase); } catch (_) {}
+
+    let ws;
+    try {
+      ws = new WebSocket(`${relayBase}/room/${encodeURIComponent(codeInfo.display)}?role=host`);
+    } catch (e) {
+      if (goBtn) goBtn.disabled = false;
+      setMpStatus(`Invalid relay URL: ${e.message}`, true);
+      return;
+    }
+    net.ws = ws;
+    let opened = false;
+    const timer = setTimeout(() => {
+      if (opened || net.ws !== ws) return;
+      try { ws.close(); } catch (_) {}
+      if (goBtn) goBtn.disabled = false;
+      setMpStatus('Relay server timed out — verify Worker URL.', true);
+    }, 10000);
+
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'pong') return;
+      if (msg.type === '_relay_host_ready') {
+        opened = true;
+        clearTimeout(timer);
+        if (goBtn) goBtn.disabled = false;
+        net.role = 'host';
+        net.mySeat = 0;
+        net.roomCode = codeInfo.display;
+        net.seats[0] = { isHuman: true, name, avatar: av, peerId: 'HOST' };
+        document.getElementById('mp-room-code').textContent = codeInfo.display;
+        document.getElementById('mp-setup-view').style.display = 'none';
+        document.getElementById('mp-room-view').style.display = '';
+        document.getElementById('mp-host-controls').style.display = '';
+        document.getElementById('mp-guest-controls').style.display = 'none';
+        document.getElementById('btn-room').textContent = `🌐 ${codeInfo.display}`;
+        document.getElementById('btn-room').classList.add('active');
+        renderLobbySeats();
+        updateRemainingWallUI();
+        mpLog(`Host ready via wss:// (${codeInfo.display})`);
+        setMpStatus('Room open (Cloudflare Relay — works on iPhone & Private Relay!).');
+        return;
+      }
+      if (msg.type === '_relay_error') {
+        clearTimeout(timer);
+        if (msg.code === 'room-taken' && retryCount < 4) {
+          try { ws.close(); } catch (_) {}
+          hostCreateRoomRelay(relayBase, retryCount + 1);
+          return;
+        }
+        if (goBtn) goBtn.disabled = false;
+        setMpStatus(msg.message || msg.code, true);
+        return;
+      }
+      if (msg.type === '_relay_peer_open') {
+        const c = makeHostRelayConn(ws, msg.peerId);
+        net.peerConns.set(msg.peerId, c);
+        mpLog(`Guest connected: ${msg.peerId}`);
+        return;
+      }
+      if (msg.type === '_relay_peer_close') {
+        mpLog(`Guest left: ${msg.peerId}`);
+        net.handleRemoteDisconnected(msg.peerId);
+        return;
+      }
+      if (msg.type === '_relay_data') {
+        let c = net.peerConns.get(msg.from);
+        if (!c) { c = makeHostRelayConn(ws, msg.from); net.peerConns.set(msg.from, c); }
+        onHostReceive(c, msg.msg);
+      }
+    };
+
+    ws.onerror = () => {
+      clearTimeout(timer);
+      if (goBtn) goBtn.disabled = false;
+      mpLog('Relay WebSocket error');
+      setMpStatus('Could not reach Cloudflare Relay URL.', true);
+    };
+
+    ws.onclose = () => {
+      clearTimeout(timer);
+      if (net.ws === ws && net.role === 'host') {
+        mpLog('Host relay closed');
+        setMpStatus('Relay connection closed.', true);
+      }
+    };
+  }
+
+  async function guestJoinRoomRelay(relayBase, codeInfo) {
+    const goBtn = document.getElementById('btn-mp-go');
+    const name = (document.getElementById('mp-name').value || 'Guest').trim().slice(0, 14) || 'Guest';
+    const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🌸';
+    if (goBtn) goBtn.disabled = true;
+    net.resetToSolo();
+    mpDiagLines.length = 0;
+    mpLog(`Relay join: ${relayBase}/room/${codeInfo.display}`);
+    setMpStatus(`Joining ${codeInfo.display} via relay...`);
+
+    let ws;
+    try {
+      ws = new WebSocket(`${relayBase}/room/${encodeURIComponent(codeInfo.display)}?role=guest`);
+    } catch (e) {
+      if (goBtn) goBtn.disabled = false;
+      setMpStatus(`Invalid relay URL: ${e.message}`, true);
+      return;
+    }
+    net.ws = ws;
+    let joined = false;
+    const timer = setTimeout(() => {
+      if (joined || net.ws !== ws) return;
+      try { ws.close(); } catch (_) {}
+      if (goBtn) goBtn.disabled = false;
+      setMpStatus('Relay join timed out — verify host tab is open.', true);
+    }, 10000);
+
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'pong') return;
+      if (msg.type === '_relay_error') {
+        clearTimeout(timer);
+        if (goBtn) goBtn.disabled = false;
+        const txt = msg.code === 'peer-unavailable'
+          ? `Room ${codeInfo.display} not found — make sure the host has their tab open!`
+          : (msg.message || msg.code);
+        mpLog(`Relay error: ${msg.code}`);
+        setMpStatus(txt, true);
+        return;
+      }
+      if (msg.type === '_relay_joined') {
+        joined = true;
+        clearTimeout(timer);
+        if (goBtn) goBtn.disabled = false;
+        const c = makeGuestRelayConn(ws);
+        net.hostConn = c;
+        mpLog(`Relay joined as ${msg.peerId}`);
+        c.send({ type: 'hello', name, avatar: av });
+        return;
+      }
+      onGuestReceive(msg);
+    };
+
+    ws.onerror = () => {
+      clearTimeout(timer);
+      if (goBtn) goBtn.disabled = false;
+      mpLog('Guest relay WebSocket error');
+      setMpStatus('Could not reach Cloudflare Relay URL.', true);
+    };
+
+    ws.onclose = () => {
+      clearTimeout(timer);
+      if (goBtn) goBtn.disabled = false;
+      if (net.ws === ws && net.role === 'guest') {
+        showToast('Disconnected from room — back to Solo.', 2500);
+        net.resetToSolo();
+      }
+    };
+  }
+
   async function hostCreateRoom(retryCount = 0) {
+    const relay = getActiveRelayUrl();
+    if (relay) { hostCreateRoomRelay(relay, retryCount); return; }
     const goBtn = document.getElementById('btn-mp-go');
     const name = (document.getElementById('mp-name').value || 'Host').trim().slice(0, 14) || 'Host';
     const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🎀';
@@ -5002,13 +5217,15 @@
   }
 
   async function guestJoinRoom() {
-    const goBtn = document.getElementById('btn-mp-go');
     const rawCode = document.getElementById('mp-join-code').value;
     const codeInfo = normalizeRoomCode(rawCode);
     if (!codeInfo) {
       setMpStatus('Enter a valid room code (e.g. PEONY-4821 or 4821).', true);
       return;
     }
+    const relay = getActiveRelayUrl();
+    if (relay) { guestJoinRoomRelay(relay, codeInfo); return; }
+    const goBtn = document.getElementById('btn-mp-go');
     const name = (document.getElementById('mp-name').value || 'Guest').trim().slice(0, 14) || 'Guest';
     const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🌸';
     if (goBtn) goBtn.disabled = true;
@@ -5514,7 +5731,10 @@
   });
 
   document.getElementById('btn-mp-copy').addEventListener('click', () => {
-    const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(net.roomCode)}`;
+    const activeRelay = getActiveRelayUrl();
+    const relayQ = activeRelay && activeRelay !== normalizeRelayUrl(DEFAULT_RELAY_URL)
+      ? `&relay=${encodeURIComponent(activeRelay)}` : '';
+    const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(net.roomCode)}${relayQ}`;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(url).then(
         () => setMpStatus(`Copied invite link for ${net.roomCode}!`),
