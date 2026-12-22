@@ -4677,17 +4677,79 @@
     },
   };
 
-  const PEER_CONFIG = {
-    debug: 1,
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:stun.cloudflare.com:3478' },
-      ],
-    },
-  };
+  const PEER_STUN_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ];
+
+  const mpDiagLines = [];
+  function mpLog(msg) {
+    const ts = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    mpDiagLines.push(`[${ts}] ${msg}`);
+    if (mpDiagLines.length > 24) mpDiagLines.shift();
+    const el = document.getElementById('mp-diag-log');
+    if (el) {
+      el.textContent = mpDiagLines.join('\n');
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function buildPeerConfig() {
+    const iceServers = [...PEER_STUN_SERVERS];
+    const urlEl = document.getElementById('mp-turn-url');
+    const userEl = document.getElementById('mp-turn-user');
+    const passEl = document.getElementById('mp-turn-pass');
+    const tUrl = (urlEl && urlEl.value || '').trim();
+    if (tUrl) {
+      const entry = { urls: tUrl };
+      const u = (userEl && userEl.value || '').trim();
+      const p = (passEl && passEl.value || '').trim();
+      if (u) entry.username = u;
+      if (p) entry.credential = p;
+      iceServers.push(entry);
+      try { localStorage.setItem('peony_turn_cfg', JSON.stringify({ urls: tUrl, username: u, credential: p })); } catch (_) {}
+      mpLog(`Using custom TURN: ${tUrl}`);
+    }
+    return { debug: 1, config: { iceServers } };
+  }
+
+  try {
+    const savedTurn = JSON.parse(localStorage.getItem('peony_turn_cfg') || 'null');
+    if (savedTurn && savedTurn.urls) {
+      const uEl = document.getElementById('mp-turn-url');
+      const nEl = document.getElementById('mp-turn-user');
+      const pEl = document.getElementById('mp-turn-pass');
+      if (uEl) uEl.value = savedTurn.urls;
+      if (nEl && savedTurn.username) nEl.value = savedTurn.username;
+      if (pEl && savedTurn.credential) pEl.value = savedTurn.credential;
+    }
+  } catch (_) {}
+
+  function attachIceDiagnostics(conn, label) {
+    const counts = { host: 0, srflx: 0, relay: 0, other: 0 };
+    const bindPc = () => {
+      const pc = conn && conn.peerConnection;
+      if (!pc || pc._peonyDiagBound) return;
+      pc._peonyDiagBound = true;
+      pc.addEventListener('icecandidate', (ev) => {
+        if (ev.candidate && ev.candidate.candidate) {
+          const m = ev.candidate.candidate.match(/\btyp\s+(host|srflx|relay)\b/);
+          const kind = m ? m[1] : 'other';
+          counts[kind]++;
+          if (counts[kind] === 1) mpLog(`${label} ICE cand: ${kind}`);
+        } else {
+          mpLog(`${label} ICE done (h=${counts.host} s=${counts.srflx} r=${counts.relay})`);
+        }
+      });
+      pc.addEventListener('iceconnectionstatechange', () => {
+        mpLog(`${label} ICE state: ${pc.iceConnectionState}`);
+      });
+    };
+    bindPc();
+    setTimeout(bindPc, 120);
+  }
 
   function normalizeRoomCode(raw) {
     let s = String(raw || '').trim();
@@ -4718,13 +4780,32 @@
     if (window.Peer) return Promise.resolve(window.Peer);
     if (peerJsLoadPromise) return peerJsLoadPromise;
     peerJsLoadPromise = loadScriptOnce('https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js')
-      .catch(() => loadScriptOnce('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'))
+      .then((P) => { mpLog('PeerJS loaded (unpkg)'); return P; })
+      .catch(() => loadScriptOnce('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js')
+        .then((P) => { mpLog('PeerJS loaded (jsdelivr)'); return P; }))
       .catch(() => {
         peerJsLoadPromise = null;
+        mpLog('PeerJS CDN load failed');
         throw new Error('Could not load PeerJS from CDN (check internet or ad-blocker). Solo vs Bots still works offline!');
       });
     return peerJsLoadPromise;
   }
+
+  // Keep iOS Safari lobby WebRTC/signaling alive across brief app switches
+  setInterval(() => {
+    if (net.role === 'guest' && net.hostConn && net.hostConn.open) {
+      net.safeSend(net.hostConn, { type: 'ping' });
+    } else if (net.role === 'host') {
+      net.broadcast({ type: 'ping' });
+    }
+  }, 15000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && net.peer && net.peer.disconnected && !net.peer.destroyed) {
+      mpLog('Tab woke — reconnecting signaling...');
+      try { net.peer.reconnect(); } catch (_) {}
+    }
+  });
 
   window.addEventListener('beforeunload', () => {
     if (net.peer) {
@@ -4766,7 +4847,10 @@
       const pin = String(1000 + Math.floor(Math.random() * 9000));
       const codeInfo = normalizeRoomCode(pin);
       setMpStatus(`Opening room ${codeInfo.display}...`);
-      const peer = new PeerCtor(codeInfo.peerId, PEER_CONFIG);
+      mpDiagLines.length = 0;
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      mpLog(`Host start (${isIOS ? 'iOS' : 'other'})`);
+      const peer = new PeerCtor(codeInfo.peerId, buildPeerConfig());
       net.peer = peer;
 
       let opened = false;
@@ -4780,6 +4864,7 @@
       peer.on('open', () => {
         opened = true;
         clearTimeout(openTimer);
+        mpLog(`Host signaling open: ${codeInfo.peerId}`);
         if (goBtn) goBtn.disabled = false;
         net.role = 'host';
         net.mySeat = 0;
@@ -4806,12 +4891,18 @@
 
       peer.on('connection', (conn) => {
         net.peerConns.set(conn.peer, conn);
+        mpLog(`Incoming peer: ${conn.peer.slice(0, 8)}`);
+        attachIceDiagnostics(conn, 'Host');
         conn.on('open', () => {
+          mpLog(`Host DC open: ${conn.peer.slice(0, 8)}`);
           setMpStatus('Friend connected — assigning seat...');
         });
         conn.on('data', (msg) => onHostReceive(conn, msg));
         conn.on('iceStateChanged', (st) => {
-          if (st === 'failed') setMpStatus('Direct WebRTC blocked by a friend\'s NAT/firewall.', true);
+          if (st === 'failed') {
+            mpLog('Host ICE failed');
+            setMpStatus('Direct WebRTC blocked by a friend\'s NAT/firewall (try TURN or hotspot).', true);
+          }
         });
         conn.on('close', () => net.handleRemoteDisconnected(conn.peer));
         conn.on('error', () => net.handleRemoteDisconnected(conn.peer));
@@ -4838,6 +4929,8 @@
 
   function onHostReceive(conn, msg) {
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'ping') { net.safeSend(conn, { type: 'pong' }); return; }
+    if (msg.type === 'pong') return;
     if (msg.type === 'hello') {
       // Idempotent if guest retries hello before seat_assigned arrived!
       const existing = [1, 2, 3].find(rs => net.seats[rs].peerId === conn.peer);
@@ -4925,7 +5018,10 @@
       const PeerCtor = await loadPeerJS();
       net.resetToSolo();
       setMpStatus(`Connecting to signaling server...`);
-      const peer = new PeerCtor(undefined, PEER_CONFIG);
+      mpDiagLines.length = 0;
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      mpLog(`Guest join ${codeInfo.display} (${isIOS ? 'iOS' : 'other'})`);
+      const peer = new PeerCtor(undefined, buildPeerConfig());
       net.peer = peer;
 
       let assigned = false;
@@ -4940,23 +5036,30 @@
 
       peer.on('open', () => {
         clearTimeout(sigTimer);
+        mpLog(`Guest signaling open: ${peer.id.slice(0, 8)}`);
         setMpStatus(`Finding room ${codeInfo.display}...`);
         // Use standard ordered JSON over WebRTC DataChannel (avoids PeerJS 1.5 legacy Reliable/BinaryPack stalls!)
         const conn = peer.connect(codeInfo.peerId, { serialization: 'json' });
         net.hostConn = conn;
+        attachIceDiagnostics(conn, 'Guest');
 
         iceTimer = setTimeout(() => {
           if (net.role === 'guest' || net.peer !== peer) return;
           if (goBtn) goBtn.disabled = false;
-          setMpStatus('Stalled connecting to host — their tab may be closed, or Wi-Fi/NAT is blocking direct P2P (try a hotspot / turn off VPN).', true);
-        }, 12000);
+          mpLog('Guest join timed out (14s)');
+          setMpStatus('Stalled connecting to host — check Connection details below (likely NAT/Private Relay needs TURN).', true);
+          const d = document.getElementById('mp-diag-wrap');
+          if (d) d.open = true;
+        }, 14000);
 
         const sendHello = () => {
           if (net.role === 'guest') return;
+          mpLog('Sending hello');
           net.safeSend(conn, { type: 'hello', name, avatar: av });
         };
 
         conn.on('open', () => {
+          mpLog('Guest DC open');
           setMpStatus('Connected! Entering lobby...');
           sendHello();
           retryHello = setTimeout(sendHello, 1600);
@@ -4964,9 +5067,14 @@
         conn.on('iceStateChanged', (st) => {
           if (net.role !== 'guest') {
             if (st === 'checking') setMpStatus(`Negotiating P2P with ${codeInfo.display}...`);
-            else if (st === 'failed' || st === 'disconnected') {
+            else if (st === 'disconnected') {
+              mpLog('Transient ICE disconnected (waiting...)');
+            } else if (st === 'failed') {
+              mpLog('Guest ICE failed (NAT/Private Relay blocked direct P2P)');
               if (goBtn) goBtn.disabled = false;
-              setMpStatus('Direct WebRTC blocked by NAT/firewall — try phone hotspot or turn off VPN.', true);
+              setMpStatus('Direct WebRTC blocked — turn off iCloud Private Relay/VPN, try Wi-Fi ↔ 5G, or add TURN below.', true);
+              const d = document.getElementById('mp-diag-wrap');
+              if (d) d.open = true;
             }
           }
         });
@@ -5022,6 +5130,7 @@
 
   async function onGuestReceive(msg) {
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'ping' || msg.type === 'pong') return;
     if (msg.type === 'host_closed') {
       setMpStatus(msg.reason || 'Room closed.', true);
       net.resetToSolo();
