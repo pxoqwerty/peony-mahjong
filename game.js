@@ -4538,19 +4538,24 @@
       return this.seats.map(s => ({ isHuman: s.isHuman, name: s.name, avatar: s.avatar }));
     },
 
+    safeSend(conn, msg) {
+      if (!conn) return;
+      const doSend = () => {
+        try { conn.send(msg); } catch (_) {}
+      };
+      if (conn.open) doSend();
+      else conn.once('open', doSend);
+    },
+
     broadcast(msg) {
       if (this.role !== 'host') return;
       for (const conn of this.peerConns.values()) {
-        if (conn.open) {
-          try { conn.send(msg); } catch (_) {}
-        }
+        this.safeSend(conn, msg);
       }
     },
 
     sendToHost(msg) {
-      if (this.hostConn && this.hostConn.open) {
-        try { this.hostConn.send(msg); } catch (_) {}
-      }
+      if (this.hostConn) this.safeSend(this.hostConn, msg);
     },
 
     broadcastLobby() {
@@ -4608,9 +4613,7 @@
         if (!sObj || !sObj.isHuman || !sObj.peerId) continue;
         const conn = this.peerConns.get(sObj.peerId);
         if (!conn || !conn.open) continue;
-        try {
-          conn.send(this.buildSyncForSeat(rs, sfxEvent, bubbleEvent, toastMsg, null, false, revealHands));
-        } catch (_) {}
+        this.safeSend(conn, this.buildSyncForSeat(rs, sfxEvent, bubbleEvent, toastMsg, null, false, revealHands));
       }
     },
 
@@ -4627,12 +4630,7 @@
           return;
         }
         this.pendingResolvers.set(realSeat, resolve);
-        try {
-          conn.send(this.buildSyncForSeat(realSeat, null, null, null, promptObj, isAwaitingDiscard, false));
-        } catch (_) {
-          this.pendingResolvers.delete(realSeat);
-          resolve({ kind: 'skip' });
-        }
+        this.safeSend(conn, this.buildSyncForSeat(realSeat, null, null, null, promptObj, isAwaitingDiscard, false));
       });
     },
 
@@ -4679,9 +4677,25 @@
     },
   };
 
+  const PEER_CONFIG = {
+    debug: 1,
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+      ],
+    },
+  };
+
   function normalizeRoomCode(raw) {
-    const digits = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const m = digits.match(/(\d{4})$/);
+    let s = String(raw || '').trim();
+    // Allow pasting a full invite URL straight into the code box!
+    const roomParam = s.match(/[?&]room=([A-Za-z0-9-]+)/i);
+    if (roomParam) s = roomParam[1];
+    const digits = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const m = digits.match(/(\d{4,6})$/);
     if (m) return { display: `PEONY-${m[1]}`, peerId: `peony-mj-${m[1]}` };
     const clean = digits.replace(/^PEONY/, '').slice(0, 6);
     if (!clean) return null;
@@ -4689,21 +4703,34 @@
   }
 
   let peerJsLoadPromise = null;
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      const timer = setTimeout(() => { s.remove(); reject(new Error('timeout')); }, 8000);
+      s.onload = () => { clearTimeout(timer); window.Peer ? resolve(window.Peer) : reject(new Error('init')); };
+      s.onerror = () => { clearTimeout(timer); s.remove(); reject(new Error('load')); };
+      document.head.appendChild(s);
+    });
+  }
+
   function loadPeerJS() {
     if (window.Peer) return Promise.resolve(window.Peer);
     if (peerJsLoadPromise) return peerJsLoadPromise;
-    peerJsLoadPromise = new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
-      s.onload = () => window.Peer ? resolve(window.Peer) : reject(new Error('PeerJS did not initialize'));
-      s.onerror = () => {
+    peerJsLoadPromise = loadScriptOnce('https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js')
+      .catch(() => loadScriptOnce('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'))
+      .catch(() => {
         peerJsLoadPromise = null;
-        reject(new Error('Could not load PeerJS (check internet connection). Solo vs Bots still works offline!'));
-      };
-      document.head.appendChild(s);
-    });
+        throw new Error('Could not load PeerJS from CDN (check internet or ad-blocker). Solo vs Bots still works offline!');
+      });
     return peerJsLoadPromise;
   }
+
+  window.addEventListener('beforeunload', () => {
+    if (net.peer) {
+      try { net.peer.destroy(); } catch (_) {}
+    }
+  });
 
   function setMpStatus(msg, isErr = false) {
     const el = document.getElementById('mp-status');
@@ -4727,9 +4754,11 @@
     }).join('');
   }
 
-  async function hostCreateRoom() {
+  async function hostCreateRoom(retryCount = 0) {
+    const goBtn = document.getElementById('btn-mp-go');
     const name = (document.getElementById('mp-name').value || 'Host').trim().slice(0, 14) || 'Host';
     const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🎀';
+    if (goBtn) goBtn.disabled = true;
     setMpStatus('Loading PeerJS...');
     try {
       const PeerCtor = await loadPeerJS();
@@ -4737,10 +4766,21 @@
       const pin = String(1000 + Math.floor(Math.random() * 9000));
       const codeInfo = normalizeRoomCode(pin);
       setMpStatus(`Opening room ${codeInfo.display}...`);
-      const peer = new PeerCtor(codeInfo.peerId);
+      const peer = new PeerCtor(codeInfo.peerId, PEER_CONFIG);
       net.peer = peer;
 
+      let opened = false;
+      const openTimer = setTimeout(() => {
+        if (opened || net.peer !== peer) return;
+        try { peer.destroy(); } catch (_) {}
+        if (goBtn) goBtn.disabled = false;
+        setMpStatus('Signaling server (0.peerjs.com) timed out. Check ad-blocker/firewall or try again.', true);
+      }, 12000);
+
       peer.on('open', () => {
+        opened = true;
+        clearTimeout(openTimer);
+        if (goBtn) goBtn.disabled = false;
         net.role = 'host';
         net.mySeat = 0;
         net.roomCode = codeInfo.display;
@@ -4754,19 +4794,44 @@
         document.getElementById('btn-room').classList.add('active');
         renderLobbySeats();
         updateRemainingWallUI();
-        setMpStatus('Share the code or invite link — empty seats fill with bots!');
+        setMpStatus('Room open! Share the code or link — empty seats fill with bots.');
+      });
+
+      peer.on('disconnected', () => {
+        if (net.role === 'host' && net.peer === peer) {
+          setMpStatus('Signaling dropped — reconnecting...', true);
+          try { peer.reconnect(); } catch (_) {}
+        }
       });
 
       peer.on('connection', (conn) => {
+        net.peerConns.set(conn.peer, conn);
+        conn.on('open', () => {
+          setMpStatus('Friend connected — assigning seat...');
+        });
         conn.on('data', (msg) => onHostReceive(conn, msg));
+        conn.on('iceStateChanged', (st) => {
+          if (st === 'failed') setMpStatus('Direct WebRTC blocked by a friend\'s NAT/firewall.', true);
+        });
         conn.on('close', () => net.handleRemoteDisconnected(conn.peer));
         conn.on('error', () => net.handleRemoteDisconnected(conn.peer));
       });
 
       peer.on('error', (err) => {
-        setMpStatus(`Room error: ${err.type || err.message}`, true);
+        clearTimeout(openTimer);
+        if (err && err.type === 'unavailable-id' && retryCount < 4) {
+          try { peer.destroy(); } catch (_) {}
+          hostCreateRoom(retryCount + 1);
+          return;
+        }
+        if (goBtn) goBtn.disabled = false;
+        const msg = err.type === 'network' || err.type === 'server-error'
+          ? 'Could not reach PeerJS signaling server (firewall/ad-blocker/outage).'
+          : `Room error: ${err.type || err.message}`;
+        setMpStatus(msg, true);
       });
     } catch (err) {
+      if (goBtn) goBtn.disabled = false;
       setMpStatus(err.message, true);
     }
   }
@@ -4774,11 +4839,23 @@
   function onHostReceive(conn, msg) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'hello') {
+      // Idempotent if guest retries hello before seat_assigned arrived!
+      const existing = [1, 2, 3].find(rs => net.seats[rs].peerId === conn.peer);
+      if (existing !== undefined) {
+        net.safeSend(conn, {
+          type: 'seat_assigned',
+          seat: existing,
+          code: net.roomCode,
+          seats: net.getPublicSeats(),
+          botDifficulty: state.botDifficulty,
+        });
+        return;
+      }
       // Assign first open non-human seat (1..3)
       const openSeat = [1, 2, 3].find(rs => !net.seats[rs].isHuman);
       if (!openSeat) {
-        conn.send({ type: 'host_closed', reason: 'Room is full (4/4 players)!' });
-        setTimeout(() => conn.close(), 120);
+        net.safeSend(conn, { type: 'host_closed', reason: 'Room is full (4/4 players)!' });
+        setTimeout(() => { try { conn.close(); } catch (_) {} }, 250);
         return;
       }
       net.peerConns.set(conn.peer, conn);
@@ -4788,7 +4865,7 @@
         avatar: String(msg.avatar || DEFAULT_AVATARS[openSeat]).slice(0, 4),
         peerId: conn.peer,
       };
-      conn.send({
+      net.safeSend(conn, {
         type: 'seat_assigned',
         seat: openSeat,
         code: net.roomCode,
@@ -4797,6 +4874,7 @@
       });
       net.broadcastLobby();
       updateRemainingWallUI();
+      setMpStatus(`${net.seats[openSeat].name} joined Seat ${openSeat + 1}!`);
       showToast(`${net.seats[openSeat].avatar} ${net.seats[openSeat].name} joined the table!`, 2200);
       return;
     }
@@ -4831,6 +4909,7 @@
   }
 
   async function guestJoinRoom() {
+    const goBtn = document.getElementById('btn-mp-go');
     const rawCode = document.getElementById('mp-join-code').value;
     const codeInfo = normalizeRoomCode(rawCode);
     if (!codeInfo) {
@@ -4839,34 +4918,104 @@
     }
     const name = (document.getElementById('mp-name').value || 'Guest').trim().slice(0, 14) || 'Guest';
     const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🌸';
-    setMpStatus(`Connecting to ${codeInfo.display}...`);
+    if (goBtn) goBtn.disabled = true;
+    setMpStatus(`Loading PeerJS...`);
 
     try {
       const PeerCtor = await loadPeerJS();
       net.resetToSolo();
-      const peer = new PeerCtor();
+      setMpStatus(`Connecting to signaling server...`);
+      const peer = new PeerCtor(undefined, PEER_CONFIG);
       net.peer = peer;
 
+      let assigned = false;
+      let retryHello = null;
+      const sigTimer = setTimeout(() => {
+        if (peer.open || net.peer !== peer) return;
+        if (goBtn) goBtn.disabled = false;
+        try { peer.destroy(); } catch (_) {}
+        setMpStatus('Signaling server (0.peerjs.com) timed out. Check ad-blocker/firewall.', true);
+      }, 12000);
+      let iceTimer = null;
+
       peer.on('open', () => {
-        const conn = peer.connect(codeInfo.peerId, { reliable: true });
+        clearTimeout(sigTimer);
+        setMpStatus(`Finding room ${codeInfo.display}...`);
+        // Use standard ordered JSON over WebRTC DataChannel (avoids PeerJS 1.5 legacy Reliable/BinaryPack stalls!)
+        const conn = peer.connect(codeInfo.peerId, { serialization: 'json' });
         net.hostConn = conn;
+
+        iceTimer = setTimeout(() => {
+          if (net.role === 'guest' || net.peer !== peer) return;
+          if (goBtn) goBtn.disabled = false;
+          setMpStatus('Stalled connecting to host — their tab may be closed, or Wi-Fi/NAT is blocking direct P2P (try a hotspot / turn off VPN).', true);
+        }, 12000);
+
+        const sendHello = () => {
+          if (net.role === 'guest') return;
+          net.safeSend(conn, { type: 'hello', name, avatar: av });
+        };
+
         conn.on('open', () => {
-          conn.send({ type: 'hello', name, avatar: av });
+          setMpStatus('Connected! Entering lobby...');
+          sendHello();
+          retryHello = setTimeout(sendHello, 1600);
         });
-        conn.on('data', (msg) => onGuestReceive(msg));
+        conn.on('iceStateChanged', (st) => {
+          if (net.role !== 'guest') {
+            if (st === 'checking') setMpStatus(`Negotiating P2P with ${codeInfo.display}...`);
+            else if (st === 'failed' || st === 'disconnected') {
+              if (goBtn) goBtn.disabled = false;
+              setMpStatus('Direct WebRTC blocked by NAT/firewall — try phone hotspot or turn off VPN.', true);
+            }
+          }
+        });
+        conn.on('data', (msg) => {
+          if (msg && msg.type === 'seat_assigned') {
+            assigned = true;
+            clearTimeout(iceTimer);
+            clearTimeout(retryHello);
+            if (goBtn) goBtn.disabled = false;
+          }
+          onGuestReceive(msg);
+        });
         conn.on('close', () => {
-          showToast('Disconnected from host — back to Solo.', 2500);
-          net.resetToSolo();
+          clearTimeout(iceTimer);
+          clearTimeout(retryHello);
+          if (goBtn) goBtn.disabled = false;
+          if (assigned) {
+            showToast('Disconnected from host — back to Solo.', 2500);
+            net.resetToSolo();
+          }
         });
         conn.on('error', () => {
+          clearTimeout(iceTimer);
+          clearTimeout(retryHello);
+          if (goBtn) goBtn.disabled = false;
           setMpStatus('Could not reach host room (check code or host firewall).', true);
         });
       });
 
+      peer.on('disconnected', () => {
+        if (net.role === 'guest' && net.peer === peer) {
+          try { peer.reconnect(); } catch (_) {}
+        }
+      });
+
       peer.on('error', (err) => {
-        setMpStatus(`Connection error: ${err.type || err.message}`, true);
+        clearTimeout(sigTimer);
+        clearTimeout(iceTimer);
+        clearTimeout(retryHello);
+        if (goBtn) goBtn.disabled = false;
+        const msg = err.type === 'peer-unavailable'
+          ? `Room ${codeInfo.display} not found — make sure the host has their tab open!`
+          : (err.type === 'network' || err.type === 'server-error'
+            ? 'Could not reach PeerJS signaling server (firewall/ad-blocker/outage).'
+            : `Connection error: ${err.type || err.message}`);
+        setMpStatus(msg, true);
       });
     } catch (err) {
+      if (goBtn) goBtn.disabled = false;
       setMpStatus(err.message, true);
     }
   }
