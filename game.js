@@ -1,0 +1,5418 @@
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. CONSTANTS, TILE DEFINITIONS & HELPERS
+  // =========================================================================
+
+  const SUIT_WAN = 0;    // Characters 万
+  const SUIT_TIAO = 1;   // Bamboo 条
+  const SUIT_TONG = 2;   // Dots 筒
+  const SUIT_WIND = 3;   // Winds 东南西北 (Bonus in Fuzhou/Fujian!)
+  const SUIT_DRAGON = 4; // Dragons 中发白 (Bonus in Fuzhou/Fujian!)
+  const SUIT_SEASON = 5; // Seasons 春夏秋冬 (Bonus!)
+  const SUIT_FLOWER = 6; // Flowers 梅兰竹菊 (Bonus!)
+
+  const SUIT_NAMES = ['Characters', 'Bamboo', 'Dots', 'Wind', 'Dragon', 'Season', 'Flower'];
+  const SUIT_CN = ['万', '条', '筒', '风', '箭', '季', '花'];
+  const WAN_CN = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  const WIND_CN = ['', '東', '南', '西', '北'];
+  const WIND_EN = ['', 'East', 'South', 'West', 'North'];
+  const DRAGON_CN = ['', '中', '發', '白'];
+  const DRAGON_EN = ['', 'Red', 'Green', 'White'];
+  const SEASON_CN = ['', '春', '夏', '秋', '冬'];
+  const SEASON_EN = ['', 'Spring', 'Summer', 'Autumn', 'Winter'];
+  const FLOWER_CN = ['', '梅', '兰', '竹', '菊'];
+  const FLOWER_EN = ['', 'Plum', 'Orchid', 'Bamboo', 'Mum'];
+
+  const PLAYER_NAMES = ['You', 'Momo', 'Lulu', 'Boba'];
+  const DEFAULT_AVATARS = ['🎀', '🍑', '🌸', '🧋'];
+  const SEAT_COUNT = 4;
+  const WALL_STACKS = 18;
+  const TOTAL_TILES = 144;
+  const RESERVE_TILES = 8; // Stop slightly before wall completely empties
+
+  function tileCodeFromSuitRank(suit, rank) {
+    if (suit === SUIT_WAN) return rank - 1;          // 0..8
+    if (suit === SUIT_TIAO) return 9 + rank - 1;     // 9..17
+    if (suit === SUIT_TONG) return 18 + rank - 1;    // 18..26
+    if (suit === SUIT_WIND) return 27 + rank - 1;    // 27..30
+    if (suit === SUIT_DRAGON) return 31 + rank - 1;  // 31..33
+    if (suit === SUIT_SEASON) return 34 + rank - 1;  // 34..37
+    return 38 + rank - 1;                            // 38..41
+  }
+
+  function suitRankFromCode(code) {
+    if (code < 9) return { suit: SUIT_WAN, rank: code + 1 };
+    if (code < 18) return { suit: SUIT_TIAO, rank: code - 9 + 1 };
+    if (code < 27) return { suit: SUIT_TONG, rank: code - 18 + 1 };
+    if (code < 31) return { suit: SUIT_WIND, rank: code - 27 + 1 };
+    if (code < 34) return { suit: SUIT_DRAGON, rank: code - 31 + 1 };
+    if (code < 38) return { suit: SUIT_SEASON, rank: code - 34 + 1 };
+    return { suit: SUIT_FLOWER, rank: code - 38 + 1 };
+  }
+
+  function tileLabel(code) {
+    const { suit, rank } = suitRankFromCode(code);
+    if (suit <= 2) return `${rank} ${SUIT_NAMES[suit]} (${rank}${SUIT_CN[suit]})`;
+    if (suit === SUIT_WIND) return `${WIND_EN[rank]} Wind (${WIND_CN[rank]})`;
+    if (suit === SUIT_DRAGON) return `${DRAGON_EN[rank]} Dragon (${DRAGON_CN[rank]})`;
+    if (suit === SUIT_SEASON) return `${SEASON_EN[rank]} (${SEASON_CN[rank]})`;
+    return `${FLOWER_EN[rank]} (${FLOWER_CN[rank]})`;
+  }
+
+  function tileShortName(code) {
+    const { suit, rank } = suitRankFromCode(code);
+    if (suit === SUIT_WAN) return `${rank} Char`;
+    if (suit === SUIT_TIAO) return `${rank} Bam`;
+    if (suit === SUIT_TONG) return `${rank} Dot`;
+    if (suit === SUIT_WIND) return WIND_EN[rank];
+    if (suit === SUIT_DRAGON) return DRAGON_EN[rank];
+    if (suit === SUIT_SEASON) return SEASON_EN[rank];
+    return FLOWER_EN[rank];
+  }
+
+  function isBonusSuit(suit) {
+    return suit >= SUIT_WIND;
+  }
+
+  function bonusPointsForTile(suit) {
+    // Classic friendly Fujian bonus: Flowers/Seasons = +2, Winds/Dragons = +1
+    return (suit === SUIT_SEASON || suit === SUIT_FLOWER) ? 2 : 1;
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (t) => t * t * (3 - 2 * t);
+  const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+  const easeOutBack = (t) => {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+  };
+
+  // =========================================================================
+  // 2. MINIMAL 3D MATH (mat4 / vec3)
+  // =========================================================================
+
+  const M4 = {
+    create() {
+      return new Float32Array(16);
+    },
+    identity(out) {
+      out.fill(0);
+      out[0] = out[5] = out[10] = out[15] = 1;
+      return out;
+    },
+    perspective(out, fovy, aspect, near, far) {
+      const f = 1.0 / Math.tan(fovy / 2);
+      const nf = 1 / (near - far);
+      out.fill(0);
+      out[0] = f / aspect;
+      out[5] = f;
+      out[10] = (far + near) * nf;
+      out[11] = -1;
+      out[14] = 2 * far * near * nf;
+      return out;
+    },
+    lookAt(out, eye, center, up) {
+      let zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
+      let len = Math.hypot(zx, zy, zz) || 1;
+      zx /= len; zy /= len; zz /= len;
+      let xx = up[1] * zz - up[2] * zy;
+      let xy = up[2] * zx - up[0] * zz;
+      let xz = up[0] * zy - up[1] * zx;
+      len = Math.hypot(xx, xy, xz) || 1;
+      xx /= len; xy /= len; xz /= len;
+      const yx = zy * xz - zz * xy;
+      const yy = zz * xx - zx * xz;
+      const yz = zx * xy - zy * xx;
+      out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+      out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+      out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+      out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+      out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+      out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+      out[15] = 1;
+      return out;
+    },
+    multiply(out, a, b) {
+      const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3];
+      const a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
+      const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
+      const a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+      for (let i = 0; i < 4; i++) {
+        const b0 = b[i * 4], b1 = b[i * 4 + 1], b2 = b[i * 4 + 2], b3 = b[i * 4 + 3];
+        out[i * 4]     = b0 * a00 + b1 * a10 + b2 * a20 + b3 * a30;
+        out[i * 4 + 1] = b0 * a01 + b1 * a11 + b2 * a21 + b3 * a31;
+        out[i * 4 + 2] = b0 * a02 + b1 * a12 + b2 * a22 + b3 * a32;
+        out[i * 4 + 3] = b0 * a03 + b1 * a13 + b2 * a23 + b3 * a33;
+      }
+      return out;
+    },
+    fromTRS(out, pos, rx, ry, rz, sx, sy, sz) {
+      // Rotation order: Y * X * Z (natural upright tile rotation!)
+      const cy = Math.cos(ry), syr = Math.sin(ry);
+      const cx = Math.cos(rx), sxr = Math.sin(rx);
+      const cz = Math.cos(rz), szr = Math.sin(rz);
+
+      const r00 = cy * cz + syr * sxr * szr;
+      const r01 = cx * szr;
+      const r02 = -syr * cz + cy * sxr * szr;
+
+      const r10 = -cy * szr + syr * sxr * cz;
+      const r11 = cx * cz;
+      const r12 = syr * szr + cy * sxr * cz;
+
+      const r20 = syr * cx;
+      const r21 = -sxr;
+      const r22 = cy * cx;
+
+      out[0] = r00 * sx; out[1] = r01 * sx; out[2] = r02 * sx; out[3] = 0;
+      out[4] = r10 * sy; out[5] = r11 * sy; out[6] = r12 * sy; out[7] = 0;
+      out[8] = r20 * sz; out[9] = r21 * sz; out[10] = r22 * sz; out[11] = 0;
+      out[12] = pos[0];  out[13] = pos[1];  out[14] = pos[2];  out[15] = 1;
+      return out;
+    },
+    invert(out, m) {
+      const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+      const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+      const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+      const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+      const b00 = a00 * a11 - a01 * a10;
+      const b01 = a00 * a12 - a02 * a10;
+      const b02 = a00 * a13 - a03 * a10;
+      const b03 = a01 * a12 - a02 * a11;
+      const b04 = a01 * a13 - a03 * a11;
+      const b05 = a02 * a13 - a03 * a12;
+      const b06 = a20 * a31 - a21 * a30;
+      const b07 = a20 * a32 - a22 * a30;
+      const b08 = a20 * a33 - a23 * a30;
+      const b09 = a21 * a32 - a22 * a31;
+      const b10 = a21 * a33 - a23 * a31;
+      const b11 = a22 * a33 - a23 * a32;
+      let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+      if (!det) return null;
+      det = 1 / det;
+      out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det;
+      out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+      out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det;
+      out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+      out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det;
+      out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+      out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det;
+      out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+      out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det;
+      out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+      out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det;
+      out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+      out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det;
+      out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+      out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det;
+      out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+      return out;
+    },
+    transformVec4(m, x, y, z, w) {
+      return [
+        m[0] * x + m[4] * y + m[8] * z + m[12] * w,
+        m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+        m[2] * x + m[6] * y + m[10] * z + m[14] * w,
+        m[3] * x + m[7] * y + m[11] * z + m[15] * w,
+      ];
+    },
+  };
+
+  // =========================================================================
+  // 3. PROCEDURAL CERAMIC WEB AUDIO SYNTH
+  // =========================================================================
+
+  class SoundFX {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.shuffleTimer = null;
+      this.motorNode = null;
+      this.motorSub = null;
+      this.motorLfo = null;
+      this.motorGain = null;
+      this.noiseBuf = null;
+      this.dryBus = null;
+      this.wetBus = null;
+      this.reverb = null;
+    }
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.noiseBuf = this._makeNoise(1.2);
+        this.dryBus = this.ctx.createGain();
+        this.dryBus.gain.value = 0.86;
+        this.dryBus.connect(this.ctx.destination);
+
+        // Warm cozy-room convolution reverb (synthesized, zero audio files!)
+        this.wetBus = this.ctx.createGain();
+        this.wetBus.gain.value = 0.24;
+        this.reverb = this.ctx.createConvolver();
+        this.reverb.buffer = this._makeRoomImpulse(0.55);
+        this.wetBus.connect(this.reverb);
+        this.reverb.connect(this.ctx.destination);
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+
+    _makeNoise(seconds) {
+      const sr = this.ctx.sampleRate;
+      const buf = this.ctx.createBuffer(1, Math.floor(sr * seconds), sr);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      return buf;
+    }
+
+    _makeRoomImpulse(seconds) {
+      const sr = this.ctx.sampleRate;
+      const len = Math.floor(sr * seconds);
+      const buf = this.ctx.createBuffer(2, len, sr);
+      for (let ch = 0; ch < 2; ch++) {
+        const data = buf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < len; i++) {
+          const t = i / sr;
+          // Soft early tabletop reflections + warm exponential tail
+          let s = (Math.random() * 2 - 1) * Math.exp(-t * 9.2);
+          if (i === Math.floor(sr * 0.011)) s += 0.55;
+          if (i === Math.floor(sr * (ch === 0 ? 0.023 : 0.029))) s += 0.34;
+          if (i === Math.floor(sr * (ch === 0 ? 0.044 : 0.051))) s += 0.20;
+          // Warm low-pass damping so the room never sounds tinny
+          lp = lp * 0.62 + s * 0.38;
+          data[i] = lp * 0.65;
+        }
+      }
+      return buf;
+    }
+
+    _route(node, pan = 0, wetAmt = 0.28) {
+      let out = node;
+      if (this.ctx.createStereoPanner) {
+        const p = this.ctx.createStereoPanner();
+        p.pan.value = clamp(pan, -0.85, 0.85);
+        node.connect(p);
+        out = p;
+      }
+      out.connect(this.dryBus || this.ctx.destination);
+      if (this.wetBus && wetAmt > 0.01) {
+        const wg = this.ctx.createGain();
+        wg.gain.value = wetAmt;
+        out.connect(wg);
+        wg.connect(this.wetBus);
+      }
+    }
+
+    panFromX(x) {
+      return clamp((x || 0) / 9.2, -0.82, 0.82);
+    }
+
+    // Multi-mode ceramic/acrylic resonator synthesis (4 coupled partials + contact transient!)
+    playClack(pitchScale = 1, gainScale = 1, pan = 0, vel = 1) {
+      if (this.muted || !this.ctx || !this.noiseBuf) return;
+      const now = this.ctx.currentTime;
+      const v = clamp(vel, 0.25, 1.5);
+      const j = 0.93 + Math.random() * 0.14;
+      const gOut = this.ctx.createGain();
+      gOut.gain.value = gainScale * (0.55 + 0.45 * v);
+      this._route(gOut, pan, 0.32);
+
+      // Sharp hard-surface impact transient
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime((2650 + v * 580) * pitchScale * j, now);
+      bp.Q.value = 2.6;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.24 * v, now + 0.0018);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+      n.connect(bp); bp.connect(ng); ng.connect(gOut);
+      n.start(now, Math.random() * 0.6, 0.03);
+
+      // 4 coupled porcelain/Bakelite modal partials (real mahjong tile ring!)
+      const modes = [
+        [980,  0.095, 0.048], // thick body mode
+        [1860, 0.072, 0.036], // upper hollow ring
+        [2940, 0.046, 0.023], // glossy face click
+        [4320, 0.026, 0.014], // bright ceramic sparkle
+      ];
+      for (const [freq, amp, dec] of modes) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq * pitchScale * j, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * pitchScale * j * 0.94, now + dec);
+        const og = this.ctx.createGain();
+        og.gain.setValueAtTime(0.0001, now);
+        og.gain.linearRampToValueAtTime(amp * v, now + 0.0012);
+        og.gain.exponentialRampToValueAtTime(0.0001, now + dec);
+        osc.connect(og); og.connect(gOut);
+        osc.start(now);
+        osc.stop(now + dec + 0.006);
+      }
+    }
+
+    playFeltThump(intensity = 1, pan = 0) {
+      if (this.muted || !this.ctx || !this.noiseBuf) return;
+      const now = this.ctx.currentTime;
+      const v = clamp(intensity, 0.3, 1.5);
+      const gOut = this.ctx.createGain();
+      gOut.gain.value = v;
+      this._route(gOut, pan, 0.22);
+
+      // Plush velvet table mat thump
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(148 + Math.random() * 20, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.085);
+      const og = this.ctx.createGain();
+      og.gain.setValueAtTime(0.0001, now);
+      og.gain.linearRampToValueAtTime(0.18, now + 0.004);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+      osc.connect(og); og.connect(gOut);
+      osc.start(now); osc.stop(now + 0.11);
+
+      // Soft felt brush puff
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 520;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(0.08, now + 0.005);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+      n.connect(lp); lp.connect(ng); ng.connect(gOut);
+      n.start(now, Math.random() * 0.5, 0.075);
+    }
+
+    // Discards call this on initial toss; secondary bounce clacks fire from real tile impact!
+    playDiscard(pan = 0, intensity = 1) {
+      this.playFeltThump(intensity, pan);
+      this.playClack(0.96, 0.92, pan, intensity);
+    }
+
+    playBounce(pan = 0, intensity = 0.5) {
+      this.playFeltThump(intensity * 0.55, pan);
+      this.playClack(1.10 + Math.random() * 0.08, 0.55, pan, intensity);
+    }
+
+    playSlideTick(pan = 0) {
+      this.playClack(1.48, 0.16, pan, 0.42);
+    }
+
+    playPick(pan = 0) {
+      this.playClack(1.36, 0.34, pan, 0.65);
+    }
+
+    playBoop() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(295, now);
+      osc.frequency.linearRampToValueAtTime(195, now + 0.12);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.11, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      osc.connect(g);
+      this._route(g, 0, 0.18);
+      osc.start(now); osc.stop(now + 0.16);
+    }
+
+    playElevatorWhoosh() {
+      if (this.muted || !this.ctx || !this.noiseBuf) return;
+      const now = this.ctx.currentTime;
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(180, now);
+      bp.frequency.exponentialRampToValueAtTime(680, now + 0.34);
+      bp.frequency.exponentialRampToValueAtTime(160, now + 0.68);
+      bp.Q.value = 1.4;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.14);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.72);
+      n.connect(bp); bp.connect(g);
+      this._route(g, 0, 0.25);
+      n.start(now, 0, 0.76);
+    }
+
+    startShuffleMachine() {
+      if (this.muted || !this.ctx) return;
+      this.stopShuffleMachine();
+      const now = this.ctx.currentTime;
+      // Cushioned automatic-table turntable motor hum with subtle rhythmic LFO
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(64, now);
+      const sub = this.ctx.createOscillator();
+      sub.type = 'sawtooth';
+      sub.frequency.setValueAtTime(128, now);
+      const lfo = this.ctx.createOscillator();
+      lfo.frequency.value = 3.4;
+      const lfoGain = this.ctx.createGain();
+      lfoGain.gain.value = 0.012;
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 190;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.06, now + 0.20);
+      osc.connect(lp); sub.connect(lp); lp.connect(g);
+      lfo.connect(lfoGain); lfoGain.connect(g.gain);
+      this._route(g, 0, 0.18);
+      osc.start(now); sub.start(now); lfo.start(now);
+      this.motorNode = osc;
+      this.motorSub = sub;
+      this.motorLfo = lfo;
+      this.motorGain = g;
+
+      // Cascading stereo-panned porcelain tile rattle inside the pit!
+      this.shuffleTimer = setInterval(() => {
+        if (this.muted) return;
+        const p1 = (Math.random() - 0.5) * 0.9;
+        this.playClack(0.76 + Math.random() * 0.62, 0.26 + Math.random() * 0.22, p1, 0.6 + Math.random() * 0.5);
+        if (Math.random() < 0.72) {
+          const p2 = (Math.random() - 0.5) * 0.9;
+          setTimeout(() => this.playClack(0.84 + Math.random() * 0.7, 0.20, p2, 0.55), 22 + Math.random() * 34);
+        }
+      }, 72);
+    }
+
+    stopShuffleMachine() {
+      if (this.shuffleTimer) {
+        clearInterval(this.shuffleTimer);
+        this.shuffleTimer = null;
+      }
+      if (this.motorNode && this.ctx) {
+        try {
+          const now = this.ctx.currentTime;
+          this.motorGain.gain.cancelScheduledValues(now);
+          this.motorGain.gain.setTargetAtTime(0.0001, now, 0.08);
+          this.motorNode.stop(now + 0.25);
+          if (this.motorSub) this.motorSub.stop(now + 0.25);
+          if (this.motorLfo) this.motorLfo.stop(now + 0.25);
+        } catch (_) {}
+      }
+      this.motorNode = null;
+      this.motorSub = null;
+      this.motorLfo = null;
+      this.motorGain = null;
+    }
+
+    playDice() {
+      for (let i = 0; i < 6; i++) {
+        const pan = (Math.random() - 0.5) * 0.35;
+        const v = 0.95 - i * 0.11;
+        setTimeout(() => this.playClack(1.52 + Math.random() * 0.32, 0.44, pan, v), i * 80 + Math.random() * 24);
+      }
+    }
+
+    playChime(notes = [523.25, 659.25, 783.99], gap = 0.075, vol = 0.09) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      notes.forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + i * gap);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now + i * gap);
+        g.gain.linearRampToValueAtTime(vol, now + i * gap + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + i * gap + 0.42);
+        osc.connect(g);
+        this._route(g, (i - (notes.length - 1) * 0.5) * 0.12, 0.42);
+        osc.start(now + i * gap);
+        osc.stop(now + i * gap + 0.46);
+      });
+    }
+
+    playFlower() { this.playChime([587.33, 880], 0.06, 0.07); }
+    playJinReveal() { this.playChime([523.25, 659.25, 783.99, 1046.5, 1318.5], 0.08, 0.11); }
+    playMeld() { this.playChime([440, 554.37, 659.25], 0.045, 0.09); }
+    playWin() { this.playChime([523.25, 659.25, 783.99, 1046.5, 987.77, 1046.5, 1318.5], 0.09, 0.12); }
+  }
+
+  const sfx = new SoundFX();
+
+  // =========================================================================
+  // 4. PROCEDURAL CANVAS2D TEXTURE ATLASES (Tiles, Felt, Console, Dice)
+  // =========================================================================
+
+  const ATLAS_COLS = 8;
+  const ATLAS_ROWS = 6;
+  const CELL_W = 256;
+  const CELL_H = 340;
+
+  let tileAtlasCanvas = document.createElement('canvas');
+  tileAtlasCanvas.width = ATLAS_COLS * CELL_W;
+  tileAtlasCanvas.height = ATLAS_ROWS * CELL_H;
+  let showCornerLabels = true;
+
+  function drawCircle(ctx, x, y, r, fill, stroke = null, lw = 0) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  }
+
+  function drawDotPip(ctx, x, y, r, color) {
+    drawCircle(ctx, x, y, r, color);
+    drawCircle(ctx, x, y, r * 0.72, '#fff9f5');
+    drawCircle(ctx, x, y, r * 0.48, color);
+    drawCircle(ctx, x, y, r * 0.22, '#fff5f7');
+  }
+
+  function drawBambooStick(ctx, x, y, w, h, color, accent = '#e0638c') {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = color;
+    const hw = w * 0.5, hh = h * 0.5;
+    // Upper & lower segments with pinched bamboo waist
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.9, -hh);
+    ctx.quadraticCurveTo(0, -hh - 5, hw * 0.9, -hh);
+    ctx.lineTo(hw * 0.72, -3);
+    ctx.lineTo(hw * 0.9, hh);
+    ctx.quadraticCurveTo(0, hh + 5, -hw * 0.9, hh);
+    ctx.lineTo(-hw * 0.72, 3);
+    ctx.closePath();
+    ctx.fill();
+    // Center glossy highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.42)';
+    ctx.fillRect(-hw * 0.25, -hh + 6, hw * 0.34, h - 12);
+    // Bamboo node rings
+    ctx.fillStyle = accent;
+    ctx.fillRect(-hw * 0.98, -hh + 2, w * 0.98, 4.5);
+    ctx.fillRect(-hw * 0.98, -2.2, w * 0.98, 4.5);
+    ctx.fillRect(-hw * 0.98, hh - 6.5, w * 0.98, 4.5);
+    ctx.restore();
+  }
+
+  function drawTileFace(ctx, code, ox, oy, w, h, withLabels = true) {
+    ctx.save();
+    ctx.translate(ox, oy);
+
+    // Subtle ivory recessed porcelain face
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, '#fffefd');
+    grad.addColorStop(0.55, '#fff8f3');
+    grad.addColorStop(1, '#fbeee8');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Gentle carved inner bevel border
+    ctx.strokeStyle = 'rgba(218, 174, 186, 0.45)';
+    ctx.lineWidth = 4;
+    roundRectPath(ctx, 14, 14, w - 28, h - 28, 22);
+    ctx.stroke();
+
+    if (code === 42) {
+      // Tile BACK: Blush Sakura Pearl with delicate gold peony emblem
+      const bg = ctx.createLinearGradient(0, 0, w, h);
+      bg.addColorStop(0, '#f7adc4');
+      bg.addColorStop(0.5, '#f08cad');
+      bg.addColorStop(1, '#e16f95');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = 'rgba(255, 240, 245, 0.55)';
+      ctx.lineWidth = 5;
+      roundRectPath(ctx, 20, 20, w - 40, h - 40, 26);
+      ctx.stroke();
+
+      // Delicate sakura flower watermark
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      for (let i = 0; i < 5; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI * 2) / 5 - Math.PI / 2);
+        ctx.fillStyle = 'rgba(255, 245, 249, 0.36)';
+        ctx.beginPath();
+        ctx.ellipse(0, -34, 22, 34, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      drawCircle(ctx, 0, 0, 14, 'rgba(255, 232, 180, 0.65)');
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
+
+    const { suit, rank } = suitRankFromCode(code);
+    const cx = w / 2, cy = h / 2;
+
+    if (suit === SUIT_WAN) {
+      // Characters (万) — bold ink-crimson numerals + ruby 万
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#4f2035';
+      ctx.font = '800 124px "Microsoft YaHei", "PingFang SC", "Noto Serif SC", serif';
+      ctx.fillText(WAN_CN[rank], cx, cy - 58);
+
+      ctx.fillStyle = '#d12c5c';
+      ctx.font = '800 116px "Microsoft YaHei", "PingFang SC", "Noto Serif SC", serif';
+      ctx.fillText('萬', cx, cy + 72);
+
+      // Little ornamental flourish
+      ctx.strokeStyle = 'rgba(209, 44, 92, 0.25)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(cx - 58, cy + 8);
+      ctx.lineTo(cx + 58, cy + 8);
+      ctx.stroke();
+    } else if (suit === SUIT_TIAO) {
+      // Bamboo (条)
+      const jade = '#268a65';
+      const rose = '#d94d7d';
+      const navy = '#2d4b73';
+      if (rank === 1) {
+        // Stylized Cute Peony Sparrow / Bird
+        ctx.save();
+        ctx.translate(cx, cy + 8);
+        // Decorative medallion ring
+        drawCircle(ctx, 0, 0, 96, 'rgba(255, 224, 234, 0.55)', '#268a65', 6);
+        // Tail feathers
+        ctx.fillStyle = jade;
+        ctx.beginPath(); ctx.ellipse(-42, 42, 18, 48, 0.45, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = rose;
+        ctx.beginPath(); ctx.ellipse(-16, 48, 16, 52, 0.16, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f0b844';
+        ctx.beginPath(); ctx.ellipse(12, 46, 15, 44, -0.18, 0, Math.PI * 2); ctx.fill();
+        // Body
+        ctx.fillStyle = jade;
+        ctx.beginPath(); ctx.ellipse(6, 4, 38, 52, -0.15, 0, Math.PI * 2); ctx.fill();
+        // Soft belly
+        ctx.fillStyle = '#ffe5ee';
+        ctx.beginPath(); ctx.ellipse(12, 12, 22, 34, -0.12, 0, Math.PI * 2); ctx.fill();
+        // Wing
+        ctx.fillStyle = '#1f6f51';
+        ctx.beginPath(); ctx.ellipse(-12, 2, 22, 36, 0.35, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f39ab7';
+        ctx.beginPath(); ctx.ellipse(-14, 0, 10, 22, 0.35, 0, Math.PI * 2); ctx.fill();
+        // Head
+        drawCircle(ctx, 20, -48, 28, jade);
+        // Crest
+        ctx.fillStyle = rose;
+        ctx.beginPath(); ctx.ellipse(12, -80, 9, 20, -0.4, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(26, -80, 8, 18, 0.1, 0, Math.PI * 2); ctx.fill();
+        // Beak
+        ctx.fillStyle = '#f2b632';
+        ctx.beginPath(); ctx.moveTo(44, -52); ctx.lineTo(66, -44); ctx.lineTo(44, -36); ctx.closePath(); ctx.fill();
+        // Eye
+        drawCircle(ctx, 28, -50, 7, '#fff');
+        drawCircle(ctx, 30, -50, 3.8, '#2c1520');
+        ctx.restore();
+      } else {
+        const layouts = {
+          2: [[0, -68, jade], [0, 68, jade]],
+          3: [[0, -68, jade], [-44, 68, jade], [44, 68, jade]],
+          4: [[-48, -68, jade], [48, -68, jade], [-48, 68, jade], [48, 68, jade]],
+          5: [[-58, -68, jade], [58, -68, jade], [0, 0, rose], [-58, 68, jade], [58, 68, jade]],
+          6: [[-56, -68, jade], [0, -68, jade], [56, -68, jade], [-56, 68, jade], [0, 68, jade], [56, 68, jade]],
+          7: [[0, -90, rose], [-56, 0, jade], [0, 0, jade], [56, 0, jade], [-56, 88, jade], [0, 88, jade], [56, 88, jade]],
+          8: [[-62, -68, jade], [62, -68, jade], [-62, 68, jade], [62, 68, jade],
+              [-24, -68, navy, 0.35], [24, -68, navy, -0.35], [-24, 68, navy, -0.35], [24, 68, navy, 0.35]],
+          9: [[-58, -88, rose], [0, -88, jade], [58, -88, navy],
+              [-58, 0, rose],   [0, 0, jade],   [58, 0, navy],
+              [-58, 88, rose],  [0, 88, jade],  [58, 88, navy]],
+        };
+        const items = layouts[rank];
+        const sw = rank >= 8 ? 22 : 26;
+        const sh = rank >= 7 ? 74 : 96;
+        for (const it of items) {
+          ctx.save();
+          ctx.translate(cx + it[0], cy + it[1]);
+          if (it[3]) ctx.rotate(it[3]);
+          drawBambooStick(ctx, 0, 0, sw, sh, it[2], it[2] === rose ? '#f7c56b' : '#ee7da2');
+          ctx.restore();
+        }
+      }
+    } else if (suit === SUIT_TONG) {
+      // Dots (筒) — porcelain peony rings
+      const berry = '#cf3266';
+      const jade = '#268a65';
+      const plum = '#4b3b75';
+      if (rank === 1) {
+        // Ornate Peony Medallion 1-Dot
+        drawCircle(ctx, cx, cy, 98, '#ffdce8', berry, 8);
+        for (let i = 0; i < 8; i++) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate((i * Math.PI * 2) / 8);
+          ctx.fillStyle = i % 2 === 0 ? berry : '#f278a2';
+          ctx.beginPath();
+          ctx.ellipse(0, -54, 19, 32, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        drawCircle(ctx, cx, cy, 42, '#fff9f5', jade, 7);
+        drawCircle(ctx, cx, cy, 24, '#f0b844', berry, 4);
+        drawCircle(ctx, cx, cy, 9, '#fff9f5');
+      } else {
+        const layouts = {
+          2: [[0, -68, 38, jade], [0, 68, 38, berry]],
+          3: [[-56, -78, 33, plum], [0, 0, 33, berry], [56, 78, 33, jade]],
+          4: [[-48, -64, 34, plum], [48, -64, 34, jade], [-48, 64, 34, jade], [48, 64, 34, plum]],
+          5: [[-54, -76, 30, plum], [54, -76, 30, jade], [0, 0, 32, berry], [-54, 76, 30, jade], [54, 76, 30, plum]],
+          6: [[-46, -86, 28, jade], [46, -86, 28, jade], [-46, -2, 28, berry], [46, -2, 28, berry], [-46, 82, 28, berry], [46, 82, 28, berry]],
+          7: [[-54, -92, 24, jade], [0, -68, 24, jade], [54, -44, 24, jade],
+              [-44, 28, 26, berry], [44, 28, 26, berry], [-44, 92, 26, berry], [44, 92, 26, berry]],
+          8: [[-44, -92, 24, plum], [44, -92, 24, plum], [-44, -31, 24, plum], [44, -31, 24, plum],
+              [-44, 31, 24, plum], [44, 31, 24, plum], [-44, 92, 24, plum], [44, 92, 24, plum]],
+          9: [[-56, -82, 26, plum], [0, -82, 26, plum], [56, -82, 26, plum],
+              [-56, 0, 26, berry], [0, 0, 26, berry], [56, 0, 26, berry],
+              [-56, 82, 26, jade], [0, 82, 26, jade], [56, 82, 26, jade]],
+        };
+        for (const [dx, dy, r, c] of layouts[rank]) {
+          drawDotPip(ctx, cx + dx, cy + dy, r, c);
+        }
+      }
+    } else {
+      // Bonus tiles (Winds, Dragons, Seasons, Flowers) — warm gold-accented card so players recognize them instantly!
+      ctx.strokeStyle = 'rgba(235, 178, 56, 0.75)';
+      ctx.lineWidth = 6;
+      roundRectPath(ctx, 20, 20, w - 40, h - 40, 22);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 242, 198, 0.42)';
+      roundRectPath(ctx, 22, 22, w - 44, h - 44, 20);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      if (suit === SUIT_WIND) {
+        ctx.fillStyle = '#4c2640';
+        ctx.font = '800 144px "Microsoft YaHei", "PingFang SC", serif';
+        ctx.fillText(WIND_CN[rank], cx, cy + 4);
+      } else if (suit === SUIT_DRAGON) {
+        if (rank === 1) {
+          ctx.fillStyle = '#cf244d';
+          ctx.font = '800 152px "Microsoft YaHei", "PingFang SC", serif';
+          ctx.fillText('中', cx, cy + 4);
+        } else if (rank === 2) {
+          ctx.fillStyle = '#1f875e';
+          ctx.font = '800 148px "Microsoft YaHei", "PingFang SC", serif';
+          ctx.fillText('發', cx, cy + 4);
+        } else {
+          // White Dragon framed pearl box
+          ctx.strokeStyle = '#3b6ea5';
+          ctx.lineWidth = 10;
+          roundRectPath(ctx, cx - 58, cy - 82, 116, 164, 18);
+          ctx.stroke();
+          ctx.strokeStyle = '#ee92b1';
+          ctx.lineWidth = 4;
+          roundRectPath(ctx, cx - 44, cy - 68, 88, 136, 12);
+          ctx.stroke();
+        }
+      } else {
+        const isSeason = suit === SUIT_SEASON;
+        const colors = isSeason
+          ? ['', '#e65a8e', '#e58e2a', '#c96f16', '#3d79a8']
+          : ['', '#d43a6c', '#9252b0', '#238c63', '#d69718'];
+        const c = colors[rank];
+        ctx.fillStyle = c;
+        ctx.font = '800 128px "Microsoft YaHei", "PingFang SC", serif';
+        ctx.fillText(isSeason ? SEASON_CN[rank] : FLOWER_CN[rank], cx, cy - 22);
+
+        // Little botanical blossom stamp
+        drawCircle(ctx, cx, cy + 78, 22, isSeason ? '#ffe0eb' : '#e6faee', c, 4);
+        for (let i = 0; i < 5; i++) {
+          ctx.save();
+          ctx.translate(cx, cy + 78);
+          ctx.rotate((i * Math.PI * 2) / 5);
+          drawCircle(ctx, 0, -10, 6, c);
+          ctx.restore();
+        }
+        drawCircle(ctx, cx, cy + 78, 5, '#fff8d6');
+      }
+
+      // Bonus star pill at bottom
+      ctx.fillStyle = '#d98f16';
+      ctx.font = '800 22px "Segoe UI", sans-serif';
+      ctx.fillText(bonusPointsForTile(suit) === 2 ? 'BONUS +2★' : 'BONUS +1★', cx, h - 38);
+    }
+
+    // Easy-read corner digit / badge (toggleable with "123" button!)
+    if (withLabels) {
+      if (suit <= 2) {
+        const badgeColor = suit === 0 ? '#c22252' : suit === 1 ? '#1e7a58' : '#4b3b75';
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        roundRectPath(ctx, 22, 22, 54, 42, 10);
+        ctx.fill();
+        ctx.fillStyle = badgeColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '900 34px "Segoe UI", system-ui, sans-serif';
+        ctx.fillText(String(rank), 49, 44);
+      } else {
+        ctx.fillStyle = 'rgba(217, 143, 22, 0.92)';
+        roundRectPath(ctx, 22, 22, 40, 34, 9);
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '900 22px "Segoe UI", system-ui, sans-serif';
+        ctx.fillText('★', 42, 40);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function rebuildTileAtlas() {
+    const ctx = tileAtlasCanvas.getContext('2d');
+    ctx.clearRect(0, 0, tileAtlasCanvas.width, tileAtlasCanvas.height);
+    for (let code = 0; code <= 42; code++) {
+      const col = code % ATLAS_COLS;
+      const row = Math.floor(code / ATLAS_COLS);
+      drawTileFace(ctx, code, col * CELL_W, row * CELL_H, CELL_W, CELL_H, showCornerLabels);
+    }
+  }
+
+  function drawMiniTileCanvas(canvas, code) {
+    const ctx = canvas.getContext('2d');
+    const col = code % ATLAS_COLS;
+    const row = Math.floor(code / ATLAS_COLS);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(tileAtlasCanvas, col * CELL_W, row * CELL_H, CELL_W, CELL_H, 0, 0, canvas.width, canvas.height);
+  }
+
+  function buildFeltTexture() {
+    const c = document.createElement('canvas');
+    c.width = 1024; c.height = 1024;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(512, 512, 80, 512, 512, 680);
+    g.addColorStop(0, '#e390ac');
+    g.addColorStop(0.55, '#d57898');
+    g.addColorStop(1, '#bd6182');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 1024, 1024);
+
+    // Subtle woven velvet felt speckles
+    for (let i = 0; i < 18000; i++) {
+      const x = Math.random() * 1024;
+      const y = Math.random() * 1024;
+      const light = Math.random() > 0.5;
+      ctx.fillStyle = light ? 'rgba(255,235,242,0.06)' : 'rgba(110,30,60,0.06)';
+      ctx.fillRect(x, y, 2, 2);
+    }
+
+    // Subtle inlaid rose-gold discard pond square
+    ctx.strokeStyle = 'rgba(255, 224, 212, 0.32)';
+    ctx.lineWidth = 4;
+    roundRectPath(ctx, 215, 215, 594, 594, 28);
+    ctx.stroke();
+
+    // 4 automatic wall elevator door seams!
+    ctx.strokeStyle = 'rgba(110, 32, 62, 0.28)';
+    ctx.lineWidth = 5;
+    const doorLen = 630, doorThick = 46;
+    const dOff = 192;
+    roundRectPath(ctx, 512 - doorLen / 2, dOff - doorThick / 2, doorLen, doorThick, 10); ctx.stroke();
+    roundRectPath(ctx, 512 - doorLen / 2, 1024 - dOff - doorThick / 2, doorLen, doorThick, 10); ctx.stroke();
+    roundRectPath(ctx, dOff - doorThick / 2, 512 - doorLen / 2, doorThick, doorLen, 10); ctx.stroke();
+    roundRectPath(ctx, 1024 - dOff - doorThick / 2, 512 - doorLen / 2, doorThick, doorLen, 10); ctx.stroke();
+
+    // Center elevator pit seam
+    ctx.strokeStyle = 'rgba(255, 225, 210, 0.45)';
+    ctx.lineWidth = 6;
+    roundRectPath(ctx, 418, 418, 188, 188, 24);
+    ctx.stroke();
+
+    // Subtle corner sakura emblems
+    const corners = [[104, 104], [920, 104], [104, 920], [920, 920]];
+    for (const [cx, cy] of corners) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      for (let p = 0; p < 5; p++) {
+        ctx.save();
+        ctx.rotate((p * Math.PI * 2) / 5);
+        ctx.fillStyle = 'rgba(255, 232, 240, 0.16)';
+        ctx.beginPath();
+        ctx.ellipse(0, -18, 10, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+    return c;
+  }
+
+  function buildDiceTexture() {
+    const c = document.createElement('canvas');
+    c.width = 768; c.height = 512; // 3x2 grid for faces 1..6
+    const ctx = c.getContext('2d');
+    const pipMap = {
+      1: [[0, 0, '#d82e5c', 36]],
+      2: [[-56, -56, '#482238', 23], [56, 56, '#482238', 23]],
+      3: [[-56, -56, '#482238', 22], [0, 0, '#d82e5c', 22], [56, 56, '#482238', 22]],
+      4: [[-54, -54, '#d82e5c', 23], [54, -54, '#d82e5c', 23], [-54, 54, '#d82e5c', 23], [54, 54, '#d82e5c', 23]],
+      5: [[-56, -56, '#482238', 21], [56, -56, '#482238', 21], [0, 0, '#d82e5c', 21], [-56, 56, '#482238', 21], [56, 56, '#482238', 21]],
+      6: [[-54, -62, '#482238', 21], [54, -62, '#482238', 21], [-54, 0, '#482238', 21], [54, 0, '#482238', 21], [-54, 62, '#482238', 21], [54, 62, '#482238', 21]],
+    };
+    for (let f = 1; f <= 6; f++) {
+      const col = (f - 1) % 3, row = Math.floor((f - 1) / 3);
+      const ox = col * 256, oy = row * 256;
+      const g = ctx.createLinearGradient(ox, oy, ox + 256, oy + 256);
+      g.addColorStop(0, '#fffefd');
+      g.addColorStop(1, '#f7e5ec');
+      ctx.fillStyle = g;
+      ctx.fillRect(ox, oy, 256, 256);
+      ctx.strokeStyle = 'rgba(220, 165, 185, 0.5)';
+      ctx.lineWidth = 8;
+      roundRectPath(ctx, ox + 10, oy + 10, 236, 236, 36);
+      ctx.stroke();
+      for (const [dx, dy, color, r] of pipMap[f]) {
+        drawCircle(ctx, ox + 128 + dx, oy + 128 + dy, r, color);
+      }
+    }
+    return c;
+  }
+
+  let consoleCanvas = document.createElement('canvas');
+  consoleCanvas.width = 512; consoleCanvas.height = 512;
+  let lastConsoleKey = '';
+
+  function updateConsoleTexture(activeSeat, remaining, isShuffling, diceA, diceB) {
+    const key = `${activeSeat}|${remaining}|${isShuffling}|${diceA}|${diceB}`;
+    if (key === lastConsoleKey) return false;
+    lastConsoleKey = key;
+    const ctx = consoleCanvas.getContext('2d');
+    ctx.clearRect(0, 0, 512, 512);
+
+    // Glossy rose-pearl console plate
+    const bg = ctx.createLinearGradient(0, 0, 512, 512);
+    bg.addColorStop(0, '#ffeff4');
+    bg.addColorStop(0.5, '#f8d2e0');
+    bg.addColorStop(1, '#eeadc5');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Outer champagne gold bevel
+    ctx.strokeStyle = '#dfae90';
+    ctx.lineWidth = 18;
+    roundRectPath(ctx, 18, 18, 476, 476, 56);
+    ctx.stroke();
+
+    // Inner recessed ring for the acrylic dice dome
+    drawCircle(ctx, 256, 256, 132, '#fce8ef', '#d6a0b6', 10);
+    drawCircle(ctx, 256, 256, 114, '#5a2339', '#e8b698', 6);
+
+    // Soft glowing ring when shuffling! (Pink theme)
+    if (isShuffling) {
+      drawCircle(ctx, 256, 256, 148, null, '#ff77ad', 12);
+    }
+
+    // 4 Illuminated seat turn LEDs (Pink active turn indicator across all views!)
+    const ledPositions = [
+      { x: 256, y: 424, w: 120, h: 20, label: 'E • YOU' },
+      { x: 424, y: 256, w: 20, h: 120, label: 'S' },
+      { x: 256, y: 88,  w: 120, h: 20, label: 'W' },
+      { x: 88,  y: 256, w: 20, h: 120, label: 'N' },
+    ];
+    ledPositions.forEach((lp, i) => {
+      const active = i === activeSeat;
+      ctx.save();
+      if (active) {
+        ctx.shadowColor = '#ff4d94';
+        ctx.shadowBlur = 28;
+        ctx.fillStyle = '#ff6aa6';
+      } else {
+        ctx.fillStyle = 'rgba(130, 58, 86, 0.22)';
+      }
+      roundRectPath(ctx, lp.x - lp.w / 2, lp.y - lp.h / 2, lp.w, lp.h, 10);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // Digital readout of remaining wall tiles
+    ctx.fillStyle = '#471d2f';
+    roundRectPath(ctx, 198, 356, 116, 44, 10);
+    ctx.fill();
+    ctx.fillStyle = '#ffd1e5';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '800 26px "Consolas", "Courier New", monospace';
+    ctx.fillText(isShuffling ? 'MIX' : String(remaining).padStart(3, ' '), 256, 379);
+
+    // Subtle engraved brand text
+    ctx.fillStyle = '#9c4c6a';
+    ctx.font = '800 20px "Segoe UI", sans-serif';
+    ctx.fillText('PEONY AUTO', 256, 136);
+
+    return true;
+  }
+
+  // =========================================================================
+  // 5. WEBGL 3D ENGINE (Rounded-Bevel Tiles, Pink Auto-Table, Dice, Shadows)
+  // =========================================================================
+
+  class Renderer3D {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.gl = canvas.getContext('webgl2', { antialias: true, alpha: true })
+             || canvas.getContext('webgl', { antialias: true, alpha: true });
+      if (!this.gl) {
+        document.getElementById('webgl-error').style.display = 'flex';
+        throw new Error('WebGL unavailable');
+      }
+      const gl = this.gl;
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+      this.projMat = M4.create();
+      this.viewMat = M4.create();
+      this.vpMat = M4.create();
+      this.invVpMat = M4.create();
+      this.modelMat = M4.create();
+
+      // Camera spherical coords (closer default for bigger, crisper tiles!)
+      this.camYaw = 0;
+      this.camPitch = 0.78;
+      this.camDist = 23.6;
+      this.camTarget = [0, 0.0, 1.05];
+      this.targetYaw = 0;
+      this.targetPitch = 0.78;
+      this.targetDist = 23.6;
+      this.targetCenter = [0, 0.0, 1.05];
+
+      this._initShaders();
+      this._initMeshes();
+      this._initTextures();
+      this.resize();
+    }
+
+    _compile(type, src) {
+      const gl = this.gl;
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(sh));
+      }
+      return sh;
+    }
+
+    _makeProgram(vs, fs) {
+      const gl = this.gl;
+      const prog = gl.createProgram();
+      gl.attachShader(prog, this._compile(gl.VERTEX_SHADER, vs));
+      gl.attachShader(prog, this._compile(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(prog));
+      }
+      return prog;
+    }
+
+    _initShaders() {
+      const gl = this.gl;
+      const tileVS = `
+        attribute vec3 aPos;
+        attribute vec3 aNorm;
+        attribute vec2 aUV;
+        attribute float aPart;
+        uniform mat4 uVP;
+        uniform mat4 uModel;
+        varying vec3 vWorldPos;
+        varying vec3 vNorm;
+        varying vec2 vUV;
+        varying float vPart;
+        void main() {
+          vec4 wp = uModel * vec4(aPos, 1.0);
+          vWorldPos = wp.xyz;
+          vNorm = normalize(mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNorm);
+          vUV = aUV;
+          vPart = aPart;
+          gl_Position = uVP * wp;
+        }
+      `;
+      const tileFS = `
+        precision mediump float;
+        varying vec3 vWorldPos;
+        varying vec3 vNorm;
+        varying vec2 vUV;
+        varying float vPart;
+        uniform sampler2D uTex;
+        uniform vec2 uCellOffset;
+        uniform vec2 uCellSize;
+        uniform vec2 uBackOffset;
+        uniform vec3 uEyePos;
+        uniform float uIsJin;
+        uniform float uGlow;
+        uniform float uHint;
+        uniform float uTime;
+        uniform float uDim;
+
+        void main() {
+          vec3 N = normalize(vNorm);
+          vec3 L = normalize(vec3(0.28, 1.0, 0.45));
+          vec3 V = normalize(uEyePos - vWorldPos);
+          vec3 H = normalize(L + V);
+
+          float diff = max(dot(N, L), 0.0);
+          float hemi = 0.5 + 0.5 * N.y;
+          float spec = pow(max(dot(N, H), 0.0), vPart > 1.5 ? 58.0 : 42.0);
+          float fres = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+
+          vec3 baseCol;
+          float alpha = 1.0;
+
+          if (vPart > 0.5 && vPart < 1.5) {
+            // Front tile face from atlas
+            vec2 uv = uCellOffset + vUV * uCellSize;
+            baseCol = texture2D(uTex, uv).rgb;
+            if (uIsJin > 0.5) {
+              // Shimmering champagne-gold border for Gold/Jin wildcard!
+              float edge = max(abs(vUV.x - 0.5), abs(vUV.y - 0.5));
+              float shim = 0.5 + 0.5 * sin(uTime * 4.5 + vUV.x * 7.0 + vUV.y * 5.0);
+              if (edge > 0.41) {
+                baseCol = mix(baseCol, vec3(0.98, 0.78, 0.22), 0.72 + 0.22 * shim);
+              } else {
+                baseCol = mix(baseCol, vec3(1.0, 0.94, 0.70), 0.14 + 0.10 * shim);
+              }
+            }
+          } else if (vPart > 1.5) {
+            // Glossy blush-pink acrylic back layer!
+            vec2 uv = uBackOffset + vUV * uCellSize;
+            baseCol = vPart > 2.5 ? vec3(0.94, 0.56, 0.70) : texture2D(uTex, uv).rgb;
+            if (uIsJin > 0.5 && vPart > 2.5) {
+              baseCol = mix(baseCol, vec3(0.96, 0.75, 0.26), 0.42);
+            }
+          } else {
+            // Warm ivory pearl body/sides
+            baseCol = vec3(1.0, 0.965, 0.945);
+            if (uIsJin > 0.5) {
+              float shim = 0.5 + 0.5 * sin(uTime * 4.0);
+              baseCol = mix(baseCol, vec3(1.0, 0.87, 0.46), 0.45 + 0.18 * shim);
+            }
+          }
+
+          vec3 ambient = baseCol * mix(vec3(0.76, 0.63, 0.70), vec3(0.98, 0.95, 0.96), hemi);
+          vec3 col = ambient * 0.66 + baseCol * diff * 0.44 + vec3(1.0, 0.97, 0.98) * spec * (vPart > 1.5 ? 0.34 : 0.22);
+          col += vec3(1.0, 0.86, 0.92) * fres * 0.10;
+
+          if (uGlow > 0.01) {
+            col = mix(col, vec3(1.0, 0.82, 0.90), uGlow * 0.28);
+            col += vec3(1.0, 0.70, 0.84) * fres * uGlow * 0.45;
+          }
+          if (uHint > 0.01) {
+            float p = 0.55 + 0.45 * sin(uTime * 6.5);
+            col = mix(col, vec3(0.32, 0.92, 0.74), uHint * 0.26 * p);
+          }
+          col *= (1.0 - uDim * 0.22);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `;
+      this.tileProg = this._makeProgram(tileVS, tileFS);
+      this.tileLocs = {
+        aPos: gl.getAttribLocation(this.tileProg, 'aPos'),
+        aNorm: gl.getAttribLocation(this.tileProg, 'aNorm'),
+        aUV: gl.getAttribLocation(this.tileProg, 'aUV'),
+        aPart: gl.getAttribLocation(this.tileProg, 'aPart'),
+        uVP: gl.getUniformLocation(this.tileProg, 'uVP'),
+        uModel: gl.getUniformLocation(this.tileProg, 'uModel'),
+        uTex: gl.getUniformLocation(this.tileProg, 'uTex'),
+        uCellOffset: gl.getUniformLocation(this.tileProg, 'uCellOffset'),
+        uCellSize: gl.getUniformLocation(this.tileProg, 'uCellSize'),
+        uBackOffset: gl.getUniformLocation(this.tileProg, 'uBackOffset'),
+        uEyePos: gl.getUniformLocation(this.tileProg, 'uEyePos'),
+        uIsJin: gl.getUniformLocation(this.tileProg, 'uIsJin'),
+        uGlow: gl.getUniformLocation(this.tileProg, 'uGlow'),
+        uHint: gl.getUniformLocation(this.tileProg, 'uHint'),
+        uTime: gl.getUniformLocation(this.tileProg, 'uTime'),
+        uDim: gl.getUniformLocation(this.tileProg, 'uDim'),
+      };
+
+      const solidVS = `
+        attribute vec3 aPos;
+        attribute vec3 aNorm;
+        attribute vec2 aUV;
+        uniform mat4 uVP;
+        uniform mat4 uModel;
+        varying vec3 vWorldPos;
+        varying vec3 vNorm;
+        varying vec2 vUV;
+        void main() {
+          vec4 wp = uModel * vec4(aPos, 1.0);
+          vWorldPos = wp.xyz;
+          vNorm = normalize(mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNorm);
+          vUV = aUV;
+          gl_Position = uVP * wp;
+        }
+      `;
+      const solidFS = `
+        precision mediump float;
+        varying vec3 vWorldPos;
+        varying vec3 vNorm;
+        varying vec2 vUV;
+        uniform sampler2D uTex;
+        uniform float uUseTex;
+        uniform vec4 uColor;
+        uniform vec3 uEyePos;
+        uniform float uSpecPow;
+        uniform float uSpecAmp;
+        uniform float uSoftShadow;
+        void main() {
+          if (uSoftShadow > 0.5) {
+            vec2 p = (vUV - 0.5) * 2.0;
+            float d = length(p);
+            float a = smoothstep(1.0, 0.22, d) * uColor.a;
+            gl_FragColor = vec4(uColor.rgb, a);
+            return;
+          }
+          vec3 N = normalize(vNorm);
+          vec3 L = normalize(vec3(0.32, 1.0, 0.42));
+          vec3 V = normalize(uEyePos - vWorldPos);
+          vec3 H = normalize(L + V);
+          float diff = max(dot(N, L), 0.0);
+          float hemi = 0.5 + 0.5 * N.y;
+          float spec = pow(max(dot(N, H), 0.0), uSpecPow);
+          vec4 tex = uUseTex > 0.5 ? texture2D(uTex, vUV) : vec4(1.0);
+          vec3 base = tex.rgb * uColor.rgb;
+          vec3 amb = base * mix(vec3(0.72, 0.58, 0.66), vec3(1.0, 0.96, 0.98), hemi);
+          vec3 col = amb * 0.62 + base * diff * 0.45 + vec3(1.0, 0.95, 0.97) * spec * uSpecAmp;
+          gl_FragColor = vec4(col, tex.a * uColor.a);
+        }
+      `;
+      this.solidProg = this._makeProgram(solidVS, solidFS);
+      this.solidLocs = {
+        aPos: gl.getAttribLocation(this.solidProg, 'aPos'),
+        aNorm: gl.getAttribLocation(this.solidProg, 'aNorm'),
+        aUV: gl.getAttribLocation(this.solidProg, 'aUV'),
+        uVP: gl.getUniformLocation(this.solidProg, 'uVP'),
+        uModel: gl.getUniformLocation(this.solidProg, 'uModel'),
+        uTex: gl.getUniformLocation(this.solidProg, 'uTex'),
+        uUseTex: gl.getUniformLocation(this.solidProg, 'uUseTex'),
+        uColor: gl.getUniformLocation(this.solidProg, 'uColor'),
+        uEyePos: gl.getUniformLocation(this.solidProg, 'uEyePos'),
+        uSpecPow: gl.getUniformLocation(this.solidProg, 'uSpecPow'),
+        uSpecAmp: gl.getUniformLocation(this.solidProg, 'uSpecAmp'),
+        uSoftShadow: gl.getUniformLocation(this.solidProg, 'uSoftShadow'),
+      };
+    }
+
+    _buildRoundedTileMesh() {
+      // Real 2-tone rounded-chamfer Mahjong tile: W=0.88, H=1.20, D=0.56
+      // Front face (+Z) = ivory artwork (part 1)
+      // Ivory sides (part 0)
+      // Pink back sides/chamfer (part 3) + Pink back face with peony emblem (-Z, part 2)
+      const verts = []; // [x,y,z, nx,ny,nz, u,v, part]
+      const idx = [];
+      const W = 0.88, H = 1.20, D = 0.56;
+      const hw = W * 0.5, hh = H * 0.5, hd = D * 0.5;
+      const cr = 0.11; // corner radius
+
+      const pushV = (x, y, z, nx, ny, nz, u, v, part) => {
+        verts.push(x, y, z, nx, ny, nz, u, v, part);
+        return (verts.length / 9) - 1;
+      };
+
+      // Rounded rect outline CCW (24 points)
+      const outline = [];
+      const segs = 5;
+      const corners = [
+        [hw - cr, hh - cr, 0, Math.PI * 0.5],
+        [-hw + cr, hh - cr, Math.PI * 0.5, Math.PI],
+        [-hw + cr, -hh + cr, Math.PI, Math.PI * 1.5],
+        [hw - cr, -hh + cr, Math.PI * 1.5, Math.PI * 2],
+      ];
+      for (const [cx, cy, a0, a1] of corners) {
+        for (let s = 0; s <= segs; s++) {
+          const a = a0 + ((a1 - a0) * s) / segs;
+          outline.push([cx + Math.cos(a) * cr, cy + Math.sin(a) * cr, Math.cos(a), Math.sin(a)]);
+        }
+      }
+      const N = outline.length;
+
+      // Cross-section profile rings from back (-hd) to front (+hd): [scaleXY, z, part]
+      const rings = [
+        [0.91, -hd,       3], // back flat edge
+        [1.00, -hd + 0.055, 3], // back chamfer
+        [1.00, -0.07,     3], // pink/ivory seam (back side)
+        [1.00, -0.07,     0], // ivory side start
+        [1.00,  hd - 0.06, 0], // front chamfer start
+        [0.91,  hd,       0], // front flat edge
+      ];
+
+      // Build side strips
+      for (let ri = 0; ri < rings.length - 1; ri++) {
+        if (ri === 2) continue; // sharp color split between pink layer & ivory layer
+        const [s0, z0, p0] = rings[ri];
+        const [s1, z1] = rings[ri + 1];
+        const nz = (ri === 0) ? -0.68 : (ri === 4 ? 0.68 : 0.0);
+        const nxy = (ri === 0 || ri === 4) ? 0.73 : 1.0;
+
+        for (let i = 0; i < N; i++) {
+          const j = (i + 1) % N;
+          const a = outline[i], b = outline[j];
+          const v0 = pushV(a[0] * s0, a[1] * s0, z0, a[2] * nxy, a[3] * nxy, nz, 0, 0, p0);
+          const v1 = pushV(b[0] * s0, b[1] * s0, z0, b[2] * nxy, b[3] * nxy, nz, 0, 0, p0);
+          const v2 = pushV(b[0] * s1, b[1] * s1, z1, b[2] * nxy, b[3] * nxy, nz, 0, 0, p0);
+          const v3 = pushV(a[0] * s1, a[1] * s1, z1, a[2] * nxy, a[3] * nxy, nz, 0, 0, p0);
+          idx.push(v0, v1, v2, v0, v2, v3);
+        }
+      }
+
+      // Front face (+Z, part = 1) with clean UV mapping to atlas cell
+      const fCenter = pushV(0, 0, hd, 0, 0, 1, 0.5, 0.5, 1);
+      const fStart = verts.length / 9;
+      for (let i = 0; i < N; i++) {
+        const px = outline[i][0] * 0.91;
+        const py = outline[i][1] * 0.91;
+        const u = clamp(0.5 + px / (W * 0.92), 0.02, 0.98);
+        const v = clamp(0.5 - py / (H * 0.92), 0.02, 0.98);
+        pushV(px, py, hd, 0, 0, 1, u, v, 1);
+      }
+      for (let i = 0; i < N; i++) {
+        const j = (i + 1) % N;
+        idx.push(fCenter, fStart + i, fStart + j);
+      }
+
+      // Back face (-Z, part = 2) mapped to cell 42 (blush peony emblem)
+      const bCenter = pushV(0, 0, -hd, 0, 0, -1, 0.5, 0.5, 2);
+      const bStart = verts.length / 9;
+      for (let i = 0; i < N; i++) {
+        const px = outline[i][0] * 0.91;
+        const py = outline[i][1] * 0.91;
+        const u = clamp(0.5 - px / (W * 0.92), 0.02, 0.98);
+        const v = clamp(0.5 - py / (H * 0.92), 0.02, 0.98);
+        pushV(px, py, -hd, 0, 0, -1, u, v, 2);
+      }
+      for (let i = 0; i < N; i++) {
+        const j = (i + 1) % N;
+        idx.push(bCenter, bStart + j, bStart + i);
+      }
+
+      return this._uploadMesh(verts, idx, 9);
+    }
+
+    _buildBox(w, h, d, diceUV = false) {
+      const hw = w * 0.5, hh = h * 0.5, hd = d * 0.5;
+      const faces = [
+        // normal, 4 corners CCW, faceIndex (1..6)
+        [[0, 0, 1],  [[-hw,-hh, hd],[ hw,-hh, hd],[ hw, hh, hd],[-hw, hh, hd]], 1],
+        [[0, 0,-1],  [[ hw,-hh,-hd],[-hw,-hh,-hd],[-hw, hh,-hd],[ hw, hh,-hd]], 6],
+        [[0, 1, 0],  [[-hw, hh, hd],[ hw, hh, hd],[ hw, hh,-hd],[-hw, hh,-hd]], 2],
+        [[0,-1, 0],  [[-hw,-hh,-hd],[ hw,-hh,-hd],[ hw,-hh, hd],[-hw,-hh, hd]], 5],
+        [[1, 0, 0],  [[ hw,-hh, hd],[ hw,-hh,-hd],[ hw, hh,-hd],[ hw, hh, hd]], 3],
+        [[-1,0, 0],  [[-hw,-hh,-hd],[-hw,-hh, hd],[-hw, hh, hd],[-hw, hh,-hd]], 4],
+      ];
+      const verts = [], idx = [];
+      const uvs = [[0,1],[1,1],[1,0],[0,0]];
+      faces.forEach(([n, cs, fi], k) => {
+        const base = k * 4;
+        for (let i = 0; i < 4; i++) {
+          let u = uvs[i][0], v = uvs[i][1];
+          if (diceUV) {
+            const col = (fi - 1) % 3, row = Math.floor((fi - 1) / 3);
+            u = (col + u) / 3;
+            v = (row + v) / 2;
+          }
+          verts.push(cs[i][0], cs[i][1], cs[i][2], n[0], n[1], n[2], u, v);
+        }
+        idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      });
+      return this._uploadMesh(verts, idx, 8);
+    }
+
+    _buildPlane(w, d) {
+      const hw = w * 0.5, hd = d * 0.5;
+      const verts = [
+        -hw, 0, -hd,  0, 1, 0,  0, 0,
+         hw, 0, -hd,  0, 1, 0,  1, 0,
+         hw, 0,  hd,  0, 1, 0,  1, 1,
+        -hw, 0,  hd,  0, 1, 0,  0, 1,
+      ];
+      return this._uploadMesh(verts, [0, 3, 2, 0, 2, 1], 8);
+    }
+
+    _uploadMesh(verts, idx, stride) {
+      const gl = this.gl;
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+      const ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+      return { vbo, ibo, count: idx.length, stride: stride * 4 };
+    }
+
+    _initMeshes() {
+      this.tileMesh = this._buildRoundedTileMesh();
+      this.boxMesh = this._buildBox(1, 1, 1, false);
+      this.diceMesh = this._buildBox(0.46, 0.46, 0.46, true);
+      this.planeMesh = this._buildPlane(1, 1);
+    }
+
+    _makeTexture(canvas, clampEdge = true) {
+      const gl = this.gl;
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      if (clampEdge) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      gl.generateMipmap(gl.TEXTURE_2D);
+      return tex;
+    }
+
+    _initTextures() {
+      rebuildTileAtlas();
+      updateConsoleTexture(0, 144, false, 1, 1);
+      this.atlasTex = this._makeTexture(tileAtlasCanvas, true);
+      this.feltTex = this._makeTexture(buildFeltTexture(), true);
+      this.diceTex = this._makeTexture(buildDiceTexture(), true);
+      this.consoleTex = this._makeTexture(consoleCanvas, true);
+    }
+
+    refreshAtlasTexture() {
+      const gl = this.gl;
+      rebuildTileAtlas();
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tileAtlasCanvas);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+
+    refreshConsoleTexture(activeSeat, remaining, isShuffling, diceA, diceB) {
+      if (!updateConsoleTexture(activeSeat, remaining, isShuffling, diceA, diceB)) return;
+      const gl = this.gl;
+      gl.bindTexture(gl.TEXTURE_2D, this.consoleTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, consoleCanvas);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+
+    resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.floor(window.innerWidth * dpr);
+      const h = Math.floor(window.innerHeight * dpr);
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+      this.gl.viewport(0, 0, w, h);
+      this.aspect = w / Math.max(h, 1);
+    }
+
+    getEyePos() {
+      const cp = Math.cos(this.camPitch);
+      return [
+        this.camTarget[0] + Math.sin(this.camYaw) * cp * this.camDist,
+        this.camTarget[1] + Math.sin(this.camPitch) * this.camDist,
+        this.camTarget[2] + Math.cos(this.camYaw) * cp * this.camDist,
+      ];
+    }
+
+    screenRay(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = 1 - ((clientY - rect.top) / rect.height) * 2;
+      const near = M4.transformVec4(this.invVpMat, nx, ny, -1, 1);
+      const far  = M4.transformVec4(this.invVpMat, nx, ny,  1, 1);
+      const o = [near[0] / near[3], near[1] / near[3], near[2] / near[3]];
+      const f = [far[0] / far[3], far[1] / far[3], far[2] / far[3]];
+      let dx = f[0] - o[0], dy = f[1] - o[1], dz = f[2] - o[2];
+      const len = Math.hypot(dx, dy, dz) || 1;
+      return { origin: o, dir: [dx / len, dy / len, dz / len] };
+    }
+
+    rayPlaneY(ray, yPlane) {
+      if (Math.abs(ray.dir[1]) < 1e-5) return null;
+      const t = (yPlane - ray.origin[1]) / ray.dir[1];
+      if (t <= 0) return null;
+      return [
+        ray.origin[0] + ray.dir[0] * t,
+        yPlane,
+        ray.origin[2] + ray.dir[2] * t,
+      ];
+    }
+
+    _drawSolid(mesh, pos, rx, ry, rz, sx, sy, sz, color, tex = null, specPow = 32, specAmp = 0.25, softShadow = false) {
+      const gl = this.gl;
+      const L = this.solidLocs;
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+      gl.enableVertexAttribArray(L.aPos);
+      gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, mesh.stride, 0);
+      gl.enableVertexAttribArray(L.aNorm);
+      gl.vertexAttribPointer(L.aNorm, 3, gl.FLOAT, false, mesh.stride, 12);
+      gl.enableVertexAttribArray(L.aUV);
+      gl.vertexAttribPointer(L.aUV, 2, gl.FLOAT, false, mesh.stride, 24);
+      M4.fromTRS(this.modelMat, pos, rx, ry, rz, sx, sy, sz);
+      gl.uniformMatrix4fv(L.uModel, false, this.modelMat);
+      gl.uniform4f(L.uColor, color[0], color[1], color[2], color[3]);
+      gl.uniform1f(L.uSpecPow, specPow);
+      gl.uniform1f(L.uSpecAmp, specAmp);
+      gl.uniform1f(L.uSoftShadow, softShadow ? 1.0 : 0.0);
+      if (tex) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.uniform1i(L.uTex, 0);
+        gl.uniform1f(L.uUseTex, 1.0);
+      } else {
+        gl.uniform1f(L.uUseTex, 0.0);
+      }
+      gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+    }
+
+    render(state, timeSec) {
+      const gl = this.gl;
+      this.resize();
+
+      // Smooth camera interpolation + gentle idle sway on welcome screen
+      let yawGoal = this.targetYaw;
+      if (state.phase === 'welcome') {
+        yawGoal += Math.sin(timeSec * 0.25) * 0.20;
+      }
+      this.camYaw = lerp(this.camYaw, yawGoal, 0.10);
+      this.camPitch = lerp(this.camPitch, this.targetPitch, 0.10);
+      this.camDist = lerp(this.camDist, this.targetDist, 0.10);
+      for (let i = 0; i < 3; i++) {
+        this.camTarget[i] = lerp(this.camTarget[i], this.targetCenter[i], 0.10);
+      }
+
+      const eye = this.getEyePos();
+      // Subtle table rumble while automatic machine shuffles!
+      const rumble = state.shuffleRumble;
+      const rx = rumble ? (Math.random() - 0.5) * 0.08 * rumble : 0;
+      const rz = rumble ? (Math.random() - 0.5) * 0.08 * rumble : 0;
+
+      const aspect = this.aspect || 1;
+      // Gently widen FOV slightly on narrow portrait screens so all 16 tiles always fit!
+      const fov = aspect < 1.25 ? clamp(0.84 + (1.25 - aspect) * 0.45, 0.84, 1.15) : 0.72;
+      M4.perspective(this.projMat, fov, aspect, 0.5, 120);
+      M4.lookAt(this.viewMat, eye, [this.camTarget[0] + rx, this.camTarget[1], this.camTarget[2] + rz], [0, 1, 0]);
+      M4.multiply(this.vpMat, this.projMat, this.viewMat);
+      M4.invert(this.invVpMat, this.vpMat);
+
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      // ----- PASS 1: TABLE CABINET, FELT, ELEVATOR PIT, DICE & SHADOWS -----
+      gl.useProgram(this.solidProg);
+      gl.uniformMatrix4fv(this.solidLocs.uVP, false, this.vpMat);
+      gl.uniform3f(this.solidLocs.uEyePos, eye[0], eye[1], eye[2]);
+
+      // Ground soft shadow under table cabinet
+      gl.depthMask(false);
+      this._drawSolid(this.planeMesh, [0, -2.55, 0.3], 0, 0, 0, 31, 1, 31, [0.42, 0.12, 0.24, 0.28], null, 1, 0, true);
+      gl.depthMask(true);
+
+      // Outer blush lacquer cabinet pedestal / skirt
+      this._drawSolid(this.boxMesh, [0, -1.25, 0], 0, 0, 0, 22.8, 2.35, 22.8, [0.95, 0.62, 0.74, 1.0], null, 48, 0.35);
+      // Lower rose-gold trim base skirt
+      this._drawSolid(this.boxMesh, [0, -2.35, 0], 0, 0, 0, 23.3, 0.24, 23.3, [0.89, 0.70, 0.60, 1.0], null, 60, 0.50);
+
+      // 4 Raised glossy strawberry-pink cabinet rails framing the velvet felt!
+      const railCol = [0.97, 0.66, 0.77, 1.0];
+      const railH = 0.58, railW = 1.65, railL = 22.8;
+      this._drawSolid(this.boxMesh, [0, 0.20,  10.52], 0, 0, 0, railL, railH, railW, railCol, null, 72, 0.45);
+      this._drawSolid(this.boxMesh, [0, 0.20, -10.52], 0, 0, 0, railL, railH, railW, railCol, null, 72, 0.45);
+      this._drawSolid(this.boxMesh, [ 10.52, 0.20, 0], 0, 0, 0, railW, railH, 19.4, railCol, null, 72, 0.45);
+      this._drawSolid(this.boxMesh, [-10.52, 0.20, 0], 0, 0, 0, railW, railH, 19.4, railCol, null, 72, 0.45);
+
+      // Champagne rose-gold inner bevel trim around the felt!
+      const goldTrim = [0.91, 0.72, 0.62, 1.0];
+      this._drawSolid(this.boxMesh, [0, 0.42,  9.70], 0, 0, 0, 19.65, 0.17, 0.18, goldTrim, null, 90, 0.65);
+      this._drawSolid(this.boxMesh, [0, 0.42, -9.70], 0, 0, 0, 19.65, 0.17, 0.18, goldTrim, null, 90, 0.65);
+      this._drawSolid(this.boxMesh, [ 9.70, 0.42, 0], 0, 0, 0, 0.18, 0.17, 19.4, goldTrim, null, 90, 0.65);
+      this._drawSolid(this.boxMesh, [-9.70, 0.42, 0], 0, 0, 0, 0.18, 0.17, 19.4, goldTrim, null, 90, 0.65);
+
+      // 4 cute corner pearl-gold accent coasters / drink pads
+      const coasters = [[10.5, 10.5], [-10.5, 10.5], [10.5, -10.5], [-10.5, -10.5]];
+      for (const [cx, cz] of coasters) {
+        this._drawSolid(this.boxMesh, [cx, 0.50, cz], 0, 0, 0, 1.28, 0.06, 1.28, [0.95, 0.82, 0.76, 1.0], null, 80, 0.55);
+        this._drawSolid(this.boxMesh, [cx, 0.54, cz], 0, 0, 0, 0.96, 0.04, 0.96, [0.85, 0.48, 0.62, 1.0], null, 40, 0.25);
+      }
+
+      // Main pink velvet felt surface (4 strips framing the recessed center elevator pit!)
+      // Draw felt top plane slightly lower when pit opens so dark pit appears naturally inside
+      this._drawSolid(this.planeMesh, [0, -0.01, 0], 0, 0, 0, 19.35, 1, 19.35, [1, 1, 1, 1], this.feltTex, 10, 0.05);
+
+      // Dark interior pit mouth (visible when lid drops/opens!)
+      if (state.lidOpen > 0.01) {
+        this._drawSolid(this.boxMesh, [0, -0.02, 0], 0, 0, 0, 3.65, 0.08, 3.65, [0.22, 0.08, 0.14, 1.0], null, 8, 0.02);
+      }
+
+      // 4 Subtle moving wall elevator door strips (recess when walls rise!)
+      const slotDip = -0.14 * state.wallSlotOpen;
+      const slotCol = [0.82, 0.47, 0.60, 1.0];
+      if (state.wallSlotOpen > 0.02) {
+        this._drawSolid(this.boxMesh, [0, slotDip * 0.25 + 0.002,  6.05], 0, 0, 0, 12.1, 0.04, 0.82, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
+        this._drawSolid(this.boxMesh, [0, slotDip * 0.25 + 0.002, -6.05], 0, 0, 0, 12.1, 0.04, 0.82, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
+        this._drawSolid(this.boxMesh, [ 6.05, slotDip * 0.25 + 0.002, 0], 0, 0, 0, 0.82, 0.04, 12.1, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
+        this._drawSolid(this.boxMesh, [-6.05, slotDip * 0.25 + 0.002, 0], 0, 0, 0, 0.82, 0.04, 12.1, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
+      } else {
+        // Subtle closed seam accents
+        this._drawSolid(this.boxMesh, [0, -0.005,  6.05], 0, 0, 0, 11.9, 0.01, 0.72, slotCol, null, 8, 0.05);
+        this._drawSolid(this.boxMesh, [0, -0.005, -6.05], 0, 0, 0, 11.9, 0.01, 0.72, slotCol, null, 8, 0.05);
+        this._drawSolid(this.boxMesh, [ 6.05, -0.005, 0], 0, 0, 0, 0.72, 0.01, 11.9, slotCol, null, 8, 0.05);
+        this._drawSolid(this.boxMesh, [-6.05, -0.005, 0], 0, 0, 0, 0.72, 0.01, 11.9, slotCol, null, 8, 0.05);
+      }
+
+      // Elevating Center Console Plate (drops inside when pit opens!)
+      const lidY = 0.05 - state.lidOpen * 1.45;
+      const lidTilt = state.lidOpen * 0.12;
+      this._drawSolid(this.boxMesh, [0, lidY, 0], lidTilt, 0, 0, 3.45, 0.18, 3.45, [0.95, 0.78, 0.85, 1.0], null, 55, 0.35);
+      this._drawSolid(this.planeMesh, [0, lidY + 0.095, 0], lidTilt, 0, 0, 3.42, 1, 3.42, [1, 1, 1, 1], this.consoleTex, 75, 0.35);
+
+      // 2 Real 3D Tumbling Dice sitting inside the console acrylic dome!
+      for (let d = 0; d < 2; d++) {
+        const dc = state.dice[d];
+        this._drawSolid(
+          this.diceMesh,
+          [dc.x, lidY + 0.325 + dc.y, dc.z],
+          dc.rx, dc.ry, dc.rz,
+          1, 1, 1,
+          [1, 1, 1, 1],
+          this.diceTex,
+          90, 0.45
+        );
+      }
+
+      // Glowing rose-gold drop-zone glow when player is dragging a tile above the discard zone!
+      if (state.dragDiscardHighlight > 0.01) {
+        const pulse = 0.65 + 0.35 * Math.sin(timeSec * 8.0);
+        gl.depthMask(false);
+        this._drawSolid(
+          this.planeMesh,
+          [0, 0.025, 2.8],
+          0, 0, 0,
+          7.4, 1, 4.4,
+          state.dragDiscardBlocked
+            ? [0.98, 0.76, 0.22, 0.32 * state.dragDiscardHighlight * pulse]
+            : [1.0, 0.88, 0.94, 0.36 * state.dragDiscardHighlight * pulse],
+          null, 1, 0, true
+        );
+        gl.depthMask(true);
+      }
+
+      // Soft contact shadows underneath all visible tiles on the table!
+      gl.depthMask(false);
+      for (let i = 0; i < state.tiles.length; i++) {
+        const t = state.tiles[i];
+        if (!t.visible || t.pos[1] < -0.55) continue;
+        const h = Math.max(0, t.pos[1]);
+        const s = t.scale * (1.0 + h * 0.14);
+        const alpha = clamp(0.32 - h * 0.045, 0.08, 0.32);
+        this._drawSolid(
+          this.planeMesh,
+          [t.pos[0] + h * 0.08, 0.012, t.pos[2] + h * 0.10],
+          0, t.rot[1], 0,
+          1.22 * s, 1, 1.38 * s,
+          [0.36, 0.10, 0.21, alpha],
+          null, 1, 0, true
+        );
+      }
+      gl.depthMask(true);
+
+      // ----- PASS 2: ALL 144 3D MAHJONG TILES -----
+      gl.useProgram(this.tileProg);
+      const L = this.tileLocs;
+      gl.uniformMatrix4fv(L.uVP, false, this.vpMat);
+      gl.uniform3f(L.uEyePos, eye[0], eye[1], eye[2]);
+      gl.uniform1f(L.uTime, timeSec);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
+      gl.uniform1i(L.uTex, 0);
+      gl.uniform2f(L.uCellSize, 1 / ATLAS_COLS, 1 / ATLAS_ROWS);
+      gl.uniform2f(L.uBackOffset, (42 % ATLAS_COLS) / ATLAS_COLS, Math.floor(42 / ATLAS_COLS) / ATLAS_ROWS);
+
+      const m = this.tileMesh;
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
+      gl.enableVertexAttribArray(L.aPos);
+      gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, m.stride, 0);
+      gl.enableVertexAttribArray(L.aNorm);
+      gl.vertexAttribPointer(L.aNorm, 3, gl.FLOAT, false, m.stride, 12);
+      gl.enableVertexAttribArray(L.aUV);
+      gl.vertexAttribPointer(L.aUV, 2, gl.FLOAT, false, m.stride, 24);
+      gl.enableVertexAttribArray(L.aPart);
+      gl.vertexAttribPointer(L.aPart, 1, gl.FLOAT, false, m.stride, 32);
+
+      for (let i = 0; i < state.tiles.length; i++) {
+        const t = state.tiles[i];
+        if (!t.visible) continue;
+        // Clip tiles cleanly when deep inside the dark pit
+        if (t.pos[1] < -1.1 && state.lidOpen < 0.1) continue;
+
+        // NO PEEKING: render blush back texture on front face too whenever concealed!
+        const drawCode = t.concealed ? 42 : t.code;
+        const col = drawCode % ATLAS_COLS;
+        const row = Math.floor(drawCode / ATLAS_COLS);
+        gl.uniform2f(L.uCellOffset, col / ATLAS_COLS, row / ATLAS_ROWS);
+        M4.fromTRS(this.modelMat, t.pos, t.rot[0], t.rot[1], t.rot[2], t.scale, t.scale, t.scale);
+        gl.uniformMatrix4fv(L.uModel, false, this.modelMat);
+        gl.uniform1f(L.uIsJin, (!t.concealed && t.showJinGlow) ? 1.0 : 0.0);
+        gl.uniform1f(L.uGlow, t.isSelected ? 1.0 : t.isHovered ? 0.65 : t.isLastDiscard ? 0.55 : 0.0);
+        gl.uniform1f(L.uHint, t.isHinted ? 1.0 : 0.0);
+        gl.uniform1f(L.uDim, t.dimAmt || 0.0);
+        gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
+      }
+
+      // Glossy translucent acrylic dome ring over dice (drawn last with blend!)
+      gl.useProgram(this.solidProg);
+      gl.uniformMatrix4fv(this.solidLocs.uVP, false, this.vpMat);
+      gl.uniform3f(this.solidLocs.uEyePos, eye[0], eye[1], eye[2]);
+      gl.depthMask(false);
+      this._drawSolid(this.boxMesh, [0, lidY + 0.72, 0], lidTilt, 0, 0, 1.48, 0.05, 1.48, [1.0, 0.96, 0.98, 0.22], null, 120, 0.75);
+      gl.depthMask(true);
+    }
+  }
+
+  // =========================================================================
+  // 6. 2D PARTICLE FX OVERLAY (Sakura Petals, Gold Sparkles on Jin & Win!)
+  // =========================================================================
+
+  class FXOverlay {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.particles = [];
+      this.resize();
+      window.addEventListener('resize', () => this.resize());
+    }
+
+    resize() {
+      this.canvas.width = window.innerWidth;
+      this.canvas.height = window.innerHeight;
+    }
+
+    burst(count, kind = 'petal', x = window.innerWidth * 0.5, y = window.innerHeight * 0.42) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const spd = (kind === 'gold' ? 90 : 120) + Math.random() * 240;
+        this.particles.push({
+          x, y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd - (kind === 'win' ? 180 : 80),
+          rot: Math.random() * Math.PI * 2,
+          vr: (Math.random() - 0.5) * 8,
+          size: (kind === 'gold' ? 6 : 8) + Math.random() * 8,
+          life: 0,
+          maxLife: 0.9 + Math.random() * 1.1,
+          kind,
+          color: kind === 'gold'
+            ? (Math.random() > 0.35 ? '#ffd452' : '#fff3b8')
+            : ['#ff9cbd', '#ffcadb', '#ffe5ee', '#f5c24a'][Math.floor(Math.random() * 4)],
+        });
+      }
+    }
+
+    updateAndDraw(dt) {
+      if (this.particles.length === 0) return;
+      const ctx = this.ctx;
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const p = this.particles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          this.particles.splice(i, 1);
+          continue;
+        }
+        p.vy += (p.kind === 'gold' ? 140 : 210) * dt;
+        p.vx *= 0.985;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vr * dt;
+        const a = 1 - p.life / p.maxLife;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        if (p.kind === 'gold') {
+          // 4-point sparkle star
+          const s = p.size;
+          ctx.beginPath();
+          ctx.moveTo(0, -s); ctx.lineTo(s * 0.28, -s * 0.28);
+          ctx.lineTo(s, 0);  ctx.lineTo(s * 0.28, s * 0.28);
+          ctx.lineTo(0, s);  ctx.lineTo(-s * 0.28, s * 0.28);
+          ctx.lineTo(-s, 0); ctx.lineTo(-s * 0.28, -s * 0.28);
+          ctx.closePath(); ctx.fill();
+        } else {
+          // Soft sakura petal
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.size * 0.65, p.size, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  // =========================================================================
+  // 7. FUJIAN (FUZHOU) MAHJONG WIN / TENPAI / AI ENGINE
+  // =========================================================================
+
+  // Exact DP solver: minimum Jin wildcards needed to decompose a single suit array[1..9] into pure melds
+  function minJinsForSuit(arr) {
+    const memo = new Map();
+    function solve() {
+      let r = 1;
+      while (r <= 9 && arr[r] === 0) r++;
+      if (r > 9) return 0;
+
+      let key = 0;
+      for (let i = r; i <= 9; i++) key = key * 5 + arr[i];
+      const hit = memo.get(key);
+      if (hit !== undefined) return hit;
+
+      let best = 99;
+      const c = arr[r];
+
+      // Option 1: Triplet using c tiles (up to 3) + (3 - used) jins
+      const used = Math.min(3, c);
+      arr[r] -= used;
+      best = Math.min(best, (3 - used) + solve());
+      arr[r] += used;
+      if (best === 0) { memo.set(key, 0); return 0; }
+
+      // Option 2: Sequence (r, r+1, r+2) if r <= 7
+      if (r <= 7) {
+        const has1 = arr[r + 1] > 0 ? 1 : 0;
+        const has2 = arr[r + 2] > 0 ? 1 : 0;
+        const miss = (1 - has1) + (1 - has2);
+        arr[r] -= 1;
+        if (has1) arr[r + 1] -= 1;
+        if (has2) arr[r + 2] -= 1;
+        best = Math.min(best, miss + solve());
+        arr[r] += 1;
+        if (has1) arr[r + 1] += 1;
+        if (has2) arr[r + 2] += 1;
+      } else if (r === 8) {
+        // Option 3: Sequence (7, 8, 9) where rank 7 is filled by a Jin wildcard (e.g. [jin(7d), 8d, 9d]!)
+        const has9 = arr[9] > 0 ? 1 : 0;
+        const miss = 1 + (1 - has9);
+        arr[8] -= 1;
+        if (has9) arr[9] -= 1;
+        best = Math.min(best, miss + solve());
+        arr[8] += 1;
+        if (has9) arr[9] += 1;
+      }
+
+      memo.set(key, best);
+      return best;
+    }
+    return solve();
+  }
+
+  function buildSuitCounts(tiles, jinCode) {
+    const counts = [new Int8Array(10), new Int8Array(10), new Int8Array(10)];
+    let jins = 0;
+    let nonJinCount = 0;
+    for (const t of tiles) {
+      if (t.code === jinCode) {
+        jins++;
+      } else if (t.suit <= 2) {
+        counts[t.suit][t.rank]++;
+        nonJinCount++;
+      }
+    }
+    return { counts, jins, nonJinCount };
+  }
+
+  function sumMinJins(counts) {
+    return minJinsForSuit(counts[0]) + minJinsForSuit(counts[1]) + minJinsForSuit(counts[2]);
+  }
+
+  // Checks if tiles + jinCode form a valid winning hand (meldsNeeded * 3 + 2).
+  // Returns best winning classification object, or null if not winning.
+  function checkWinningHand(handTiles, openMelds, jinCode, isSelfDraw, isQiangJin = false) {
+    const meldsNeeded = 5 - openMelds.length;
+    if (handTiles.length !== meldsNeeded * 3 + 2) return null;
+
+    const { counts, jins } = buildSuitCounts(handTiles, jinCode);
+
+    // Determine if pure one-suit (Qing Yi Se) across all non-Jin tiles + open melds
+    const suitMask = new Set();
+    for (let s = 0; s < 3; s++) {
+      for (let r = 1; r <= 9; r++) if (counts[s][r] > 0) suitMask.add(s);
+    }
+    for (const m of openMelds) {
+      suitMask.add(m.tiles[0].suit);
+    }
+    const isPureSuit = suitMask.size === 1;
+
+    // 1. Jin Long (Golden Dragon): 3 Jins used strictly as a triplet + rest form (meldsNeeded-1) melds + 1 pair with 0 wildcards!
+    let isJinLong = false;
+    if (jins >= 3 && meldsNeeded >= 1) {
+      if (canWinWithExactJins(counts, 0)) isJinLong = true;
+    }
+
+    // 2. Jin Que (Golden Sparrow): 2 Jins used as the pair + remaining Jins (0 or 1) complete all melds!
+    let isJinQue = false;
+    if (jins >= 2 && sumMinJins(counts) <= jins - 2) {
+      isJinQue = true;
+    }
+
+    // 3. San Jin Dao (Three Golds instant win — self-draw/natural turn only!)
+    const isSanJinDao = (jins >= 3 && isSelfDraw);
+
+    // 4. Standard win (using natural pair or 1 tile + 1 Jin pair)
+    const isStandard = canWinWithExactJins(counts, jins);
+
+    if (!isStandard && !isSanJinDao && !isJinQue && !isJinLong) return null;
+
+    // Choose the highest exciting Fujian win title & multiplier!
+    let title = 'Ping Hu (Normal Win)';
+    let titleCN = '平胡';
+    let mult = 1;
+    let isSpecial = false;
+
+    if (isJinLong) {
+      title = 'Jin Long (Golden Dragon!)';
+      titleCN = '金龙';
+      mult = 16;
+      isSpecial = true;
+    } else if (isJinQue) {
+      title = 'Jin Que (Golden Sparrow!)';
+      titleCN = '金雀';
+      mult = 10;
+      isSpecial = true;
+    } else if (isSanJinDao) {
+      title = 'San Jin Dao (Three Golds!)';
+      titleCN = '三金倒';
+      mult = 8;
+      isSpecial = true;
+    } else if (isPureSuit) {
+      title = 'Qing Yi Se (Pure One Suit!)';
+      titleCN = '清一色';
+      mult = 4;
+      isSpecial = true;
+    } else if (isSelfDraw) {
+      title = 'Zi Mo (Self-Draw!)';
+      titleCN = '自摸';
+      mult = 2;
+    }
+
+    const tags = [];
+    if (isQiangJin) { mult *= 2; tags.push('Qiang Jin (Opening Gold!) ×2'); }
+    if (isSelfDraw && isSpecial) { mult *= 2; tags.push('Self-Draw ×2'); }
+    if (isPureSuit && titleCN !== '清一色') { mult *= 2; tags.push('Pure Suit ×2'); }
+
+    return { title, titleCN, mult, jins, isSpecial, tags, isSanJinDao, isJinQue, isJinLong, isPureSuit };
+  }
+
+  function canWinWithExactJins(counts, jins) {
+    // Case A: pair of 2 Jins
+    if (jins >= 2 && sumMinJins(counts) <= jins - 2) return true;
+    // Case B: pair of 1 tile + 1 Jin
+    if (jins >= 1) {
+      for (let s = 0; s < 3; s++) {
+        for (let r = 1; r <= 9; r++) {
+          if (counts[s][r] >= 1) {
+            counts[s][r]--;
+            const ok = sumMinJins(counts) <= jins - 1;
+            counts[s][r]++;
+            if (ok) return true;
+          }
+        }
+      }
+    }
+    // Case C: natural pair of 2 identical tiles
+    for (let s = 0; s < 3; s++) {
+      for (let r = 1; r <= 9; r++) {
+        if (counts[s][r] >= 2) {
+          counts[s][r] -= 2;
+          const ok = sumMinJins(counts) <= jins;
+          counts[s][r] += 2;
+          if (ok) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function computeTenpaiWaits(handTiles, openMelds, jinCode, visibleCounts) {
+    const meldsNeeded = 5 - openMelds.length;
+    if (handTiles.length !== meldsNeeded * 3 + 1 || jinCode < 0) return [];
+    const waits = [];
+    for (let code = 0; code < 27; code++) {
+      const { suit, rank } = suitRankFromCode(code);
+      const fake = handTiles.concat([{ code, suit, rank }]);
+      // Check win assuming drawn off discard or self-draw (include San Jin Dao if 2 Jin held and code == jinCode)
+      const res = checkWinningHand(fake, openMelds, jinCode, code === jinCode);
+      if (res) {
+        const left = Math.max(0, 4 - (visibleCounts[code] || 0));
+        waits.push({ code, left, title: res.titleCN });
+      }
+    }
+    return waits;
+  }
+
+  function scoreDiscardChoice(handTiles, candidateTile, jinCode, visibleCounts) {
+    // Lower score = better tile to discard! Never discard Jin.
+    if (candidateTile.code === jinCode) return 1e9;
+    const counts = [new Int8Array(10), new Int8Array(10), new Int8Array(10)];
+    for (const t of handTiles) {
+      if (t !== candidateTile && t.code !== jinCode && t.suit <= 2) {
+        counts[t.suit][t.rank]++;
+      }
+    }
+    const s = candidateTile.suit, r = candidateTile.rank;
+    const c = counts[s][r];
+    let val = 0;
+    // Pairs & triplets are super valuable
+    if (c >= 2) val += 55;
+    else if (c === 1) val += 34;
+
+    // Sequence connectivity
+    const m1 = r > 1 ? counts[s][r - 1] : 0;
+    const p1 = r < 9 ? counts[s][r + 1] : 0;
+    const m2 = r > 2 ? counts[s][r - 2] : 0;
+    const p2 = r < 8 ? counts[s][r + 2] : 0;
+    if (m1 > 0 && p1 > 0) val += 46; // middle of a full run!
+    if ((m2 > 0 && m1 > 0) || (p1 > 0 && p2 > 0)) val += 42;
+    if (m1 > 0) val += 17;
+    if (p1 > 0) val += 17;
+    if (m2 > 0) val += 9;
+    if (p2 > 0) val += 9;
+
+    // Middle tiles (3..7) are slightly more flexible than terminals (1, 9)
+    val += (4 - Math.abs(r - 5)) * 1.4;
+
+    // If almost all copies of this tile are already gone, it's slightly less valuable to keep
+    const seen = visibleCounts[candidateTile.code] || 0;
+    if (c === 0 && seen >= 3) val -= 8;
+    return val;
+  }
+
+  // Bot difficulty presets: Noob -> Casual -> Auntie -> Chinese Grandma!
+  const BOT_ORDER = ['noob', 'casual', 'auntie', 'grandma'];
+  const BOT_LEVELS = {
+    noob: {
+      label: 'Noob',
+      icon: '🌱',
+      desc: 'Clueless & cozy',
+      thinkMin: 680, thinkMax: 980,
+      pongChance: 0.25, chowChance: 0.15, kongChance: 0.40,
+      noise: 38,
+      quips: ['Uh... this one?', 'Oops?', 'Wait what?!', 'Looks shiny!'],
+    },
+    casual: {
+      label: 'Casual',
+      icon: '🧋',
+      desc: 'Balanced & friendly',
+      thinkMin: 420, thinkMax: 660,
+      pongChance: 0.65, chowChance: 0.40, kongChance: 0.80,
+      noise: 6,
+      quips: ['Hmm~', 'Good luck!', 'Ooh!', 'Your turn!'],
+    },
+    auntie: {
+      label: 'Auntie',
+      icon: '🌸',
+      desc: 'Fast & sharp shapes',
+      thinkMin: 280, thinkMax: 440,
+      pongChance: 0.82, chowChance: 0.65, kongChance: 0.92,
+      noise: 1.4,
+      quips: ['Careful now!', 'Nice try~', 'Hurry up!', 'Ooh juicy!'],
+    },
+    grandma: {
+      label: 'Grandma',
+      icon: '👵',
+      desc: 'Reads your hand & defends!',
+      thinkMin: 190, thinkMax: 300,
+      pongChance: 0.95, chowChance: 0.85, kongChance: 0.98,
+      noise: 0.15,
+      quips: ['I saw that.', 'Safe tile!', 'Too slow~', 'Reading you...'],
+    },
+  };
+
+  // Exact Jin deficit: minimum extra Jin wildcards needed to win with `counts` + `jins`!
+  // 0 = winning hand! 1 = one tile/Jin away (Tenpai-close)! Higher = further away.
+  function minExtraJinsToWin(counts, jins) {
+    let best = 99;
+    // Case A: pair formed by 2 Jins
+    const base = sumMinJins(counts);
+    best = Math.min(best, Math.max(0, base + 2 - jins));
+    if (best === 0) return 0;
+
+    // Case B: pair formed by 1 real tile + 1 Jin, or natural pair of 2 real tiles
+    for (let s = 0; s < 3; s++) {
+      const a = counts[s];
+      const baseS = minJinsForSuit(a);
+      for (let r = 1; r <= 9; r++) {
+        if (a[r] >= 2) {
+          a[r] -= 2;
+          const d = base - baseS + minJinsForSuit(a) - jins;
+          a[r] += 2;
+          if (d < best) best = Math.max(0, d);
+        }
+        if (a[r] >= 1) {
+          a[r] -= 1;
+          const d = base - baseS + minJinsForSuit(a) + 1 - jins;
+          a[r] += 1;
+          if (d < best) best = Math.max(0, d);
+        }
+      }
+    }
+    return best;
+  }
+
+  // Danger estimate for discarding `code` when opponents look close to winning!
+  function tileDangerScore(code, visibleCounts, jinCode, recentDiscardsSet) {
+    if (code === jinCode) return 999;
+    if (recentDiscardsSet && recentDiscardsSet.has(code)) return 0; // Freshly safe-ish!
+    const seen = visibleCounts[code] || 0;
+    if (seen >= 4) return 0; // Dead tile!
+    const { rank } = suitRankFromCode(code);
+    let danger = (4 - seen) * 3.0;
+    if (rank >= 3 && rank <= 7) danger += 4.5; // Middle tiles deal into runs most often
+    else if (rank === 2 || rank === 8) danger += 2.5;
+    else danger += 0.5; // Terminals are safer
+    return danger;
+  }
+
+  // Counts live unseen tiles that would improve the hand (lower deficit or win immediately)!
+  function countImprovingDraws(counts, jins, openMelds, jinCode, visibleCounts, baseDeficit) {
+    let ukeire = 0;
+    for (let code = 0; code < 27; code++) {
+      const copiesLeft = Math.max(0, 4 - (visibleCounts[code] || 0));
+      if (copiesLeft <= 0) continue;
+      if (code === jinCode) {
+        ukeire += copiesLeft * 2;
+        continue;
+      }
+      const { suit, rank } = suitRankFromCode(code);
+      if (counts[suit][rank] >= 4) continue;
+      counts[suit][rank]++;
+      const d = minExtraJinsToWin(counts, jins);
+      counts[suit][rank]--;
+      if (d < baseDeficit) {
+        ukeire += copiesLeft * (d === 0 ? 3 : 1);
+      }
+    }
+    return ukeire;
+  }
+
+  function chooseBestDiscard(handTiles, jinCode, visibleCounts, difficulty = 'casual', openMelds = [], ctx = null) {
+    const cfg = BOT_LEVELS[difficulty] || BOT_LEVELS.casual;
+    const legal = handTiles.filter(t => t.code !== jinCode);
+    if (legal.length === 0) return null;
+
+    // Noob sometimes just tosses a random non-gold tile!
+    if (difficulty === 'noob' && Math.random() < 0.32) {
+      return legal[Math.floor(Math.random() * legal.length)];
+    }
+
+    // Fast heuristic for noob & casual
+    if (difficulty === 'noob' || difficulty === 'casual') {
+      let best = null, bestScore = Infinity;
+      for (const t of legal) {
+        const sc = scoreDiscardChoice(handTiles, t, jinCode, visibleCounts) + Math.random() * cfg.noise;
+        if (sc < bestScore) {
+          bestScore = sc;
+          best = t;
+        }
+      }
+      return best;
+    }
+
+    // Smart Auntie & Chinese Grandma: exact Fujian deficit + Uke-ire + defense!
+    const { counts, jins } = buildSuitCounts(handTiles, jinCode);
+    const threatHigh = ctx ? (ctx.maxOpponentMelds >= 2 || ctx.wallLeft <= 32) : false;
+    const threatWeight = difficulty === 'grandma' ? (threatHigh ? 1.8 : 0.45) : (threatHigh ? 0.8 : 0.15);
+    const recentSafe = ctx ? ctx.recentDiscards : null;
+
+    // Suit count for Qing Yi Se (pure suit) awareness
+    const suitTotals = [0, 0, 0];
+    for (let s = 0; s < 3; s++) for (let r = 1; r <= 9; r++) suitTotals[s] += counts[s][r];
+    for (const m of openMelds) if (m.tiles[0].suit <= 2) suitTotals[m.tiles[0].suit] += 3;
+    const maxSuit = suitTotals.indexOf(Math.max(...suitTotals));
+    const chaseFlush = suitTotals[maxSuit] >= 10 && openMelds.every(m => m.tiles[0].suit === maxSuit);
+
+    // Deduplicate identical tile codes for speed
+    const byCode = new Map();
+    for (const t of legal) if (!byCode.has(t.code)) byCode.set(t.code, t);
+
+    let candidates = [];
+    for (const t of byCode.values()) {
+      counts[t.suit][t.rank]--;
+      const deficit = minExtraJinsToWin(counts, jins);
+      const keepHeur = scoreDiscardChoice(handTiles, t, jinCode, visibleCounts);
+      const danger = tileDangerScore(t.code, visibleCounts, jinCode, recentSafe);
+      let flushPenalty = 0;
+      if (chaseFlush && t.suit === maxSuit) flushPenalty = 14;
+      candidates.push({ tile: t, deficit, keepHeur, danger, flushPenalty, ukeire: 0 });
+      counts[t.suit][t.rank]++;
+    }
+
+    // Chinese Grandma checks full 1-step Uke-ire on the best-deficit candidates!
+    candidates.sort((a, b) => a.deficit - b.deficit || a.keepHeur - b.keepHeur);
+    const minDef = candidates[0].deficit;
+    if (difficulty === 'grandma') {
+      const checkPool = candidates.filter(c => c.deficit <= minDef + 1).slice(0, 10);
+      for (const c of checkPool) {
+        counts[c.tile.suit][c.tile.rank]--;
+        c.ukeire = countImprovingDraws(counts, jins, openMelds, jinCode, visibleCounts, c.deficit);
+        counts[c.tile.suit][c.tile.rank]++;
+      }
+    }
+
+    let best = candidates[0];
+    let bestVal = Infinity;
+    for (const c of candidates) {
+      // Lower value = better tile to discard!
+      // When Grandma is far from winning (deficit >= 2) under heavy threat, weigh safety heavily!
+      const defWeight = (difficulty === 'grandma' && threatHigh && minDef >= 2) ? 26 : 42;
+      const val =
+        c.deficit * defWeight
+        - c.ukeire * (difficulty === 'grandma' ? 1.9 : 0)
+        + c.keepHeur * 0.42
+        + c.flushPenalty
+        + c.danger * threatWeight
+        + Math.random() * cfg.noise;
+      if (val < bestVal) {
+        bestVal = val;
+        best = c;
+      }
+    }
+    return best.tile;
+  }
+
+  // Decides if an AI should take a Chow / Pong / Kong based on difficulty!
+  function shouldAIClaim(handTiles, openMelds, type, targetTile, comboPair, jinCode, difficulty) {
+    const cfg = BOT_LEVELS[difficulty] || BOT_LEVELS.casual;
+    if (type === 'kong') return Math.random() < cfg.kongChance;
+    if (difficulty === 'noob' || difficulty === 'casual') {
+      return Math.random() < (type === 'pong' ? cfg.pongChance : cfg.chowChance);
+    }
+    // Auntie & Grandma only claim if it doesn't hurt their exact deficit (or strictly speeds them up)!
+    const before = buildSuitCounts(handTiles, jinCode);
+    const defBefore = minExtraJinsToWin(before.counts, before.jins);
+    const remove = type === 'pong'
+      ? handTiles.filter(t => t.code === targetTile.code && t.code !== jinCode).slice(0, 2)
+      : comboPair;
+    const afterTiles = handTiles.filter(t => !remove.includes(t));
+    const after = buildSuitCounts(afterTiles, jinCode);
+    const defAfter = minExtraJinsToWin(after.counts, after.jins);
+    if (defAfter < defBefore) return true; // Faster win! Always take!
+    if (defAfter === defBefore) {
+      return Math.random() < (difficulty === 'grandma' ? 0.52 : cfg.pongChance * 0.65);
+    }
+    return false; // Grandma refuses traps that slow her hand down!
+  }
+
+  function getChowCombos(handTiles, targetTile, jinCode) {
+    if (targetTile.code === jinCode || targetTile.suit > 2) return [];
+    const s = targetTile.suit, r = targetTile.rank;
+    const findOne = (rank, exclude) => handTiles.find(t => t.suit === s && t.rank === rank && t.code !== jinCode && !exclude.includes(t));
+    const patterns = [[r - 2, r - 1], [r - 1, r + 1], [r + 1, r + 2]];
+    const out = [];
+    for (const [a, b] of patterns) {
+      if (a < 1 || b > 9) continue;
+      const t1 = findOne(a, []);
+      if (!t1) continue;
+      const t2 = findOne(b, [t1]);
+      if (!t2) continue;
+      const sorted = [t1, t2, targetTile].sort((x, y) => x.rank - y.rank);
+      out.push({ pair: [t1, t2], ranks: sorted.map(x => x.rank), codes: sorted.map(x => x.code) });
+    }
+    return out;
+  }
+
+  // =========================================================================
+  // 8. GAME STATE, 3D TABLE LAYOUT & AUTOMATIC SHUFFLE ANIMATIONS
+  // =========================================================================
+
+  const glCanvas = document.getElementById('gl-canvas');
+  const fxCanvas = document.getElementById('fx-canvas');
+  const renderer = new Renderer3D(glCanvas);
+  const fx = new FXOverlay(fxCanvas);
+
+  const state = {
+    phase: 'welcome', // 'welcome' | 'shuffling' | 'play' | 'awaitAction' | 'result'
+    round: 1,
+    dealerSeat: 0,
+    activeSeat: 0,
+    scores: [1000, 1000, 1000, 1000],
+    tiles: [],        // 144 persistent TileObj instances
+    wall: [],         // shuffled wall order of TileObj
+    drawIdx: 0,
+    tailIdx: 143,
+    jinCode: -1,
+    jinIndicator: null,
+    hands: [[], [], [], []],
+    bonuses: [[], [], [], []],
+    melds: [[], [], [], []],   // { type: 'chow'|'pong'|'kong'|'ckong', tiles: [...] }
+    discards: [[], [], [], []],
+    lastDiscardTile: null,
+    lastDiscardSeat: -1,
+    turnCount: 0,
+    hasDiscardedThisTurn: false,
+    dealerFirstTurn: false,
+
+    // Table animation mechanics
+    lidOpen: 0,
+    wallSlotOpen: 0,
+    shuffleRumble: 0,
+    dice: [
+      { x: -0.34, y: 0, z: 0.06, rx: 0, ry: 0.25, rz: 0, v1: 3 },
+      { x:  0.34, y: 0, z: -0.06, rx: 0, ry: -0.4, rz: 0, v2: 4 },
+    ],
+    diceVals: [3, 4],
+    diceSpinning: false,
+
+    // Player interaction state
+    hoveredTile: null,
+    selectedTile: null,
+    hintedTile: null,
+    draggingTile: null,
+    dragTargetPos: null,
+    dragPrevPos: null,
+    dragInsertIdx: -1,
+    dragDiscardHighlight: 0,
+    dragDiscardBlocked: false,
+    pendingPlayerAction: null,
+    awaitingPlayerDiscard: false,
+    justDrawnTile: null,
+    busy: false,
+    camPreset: 'cozy',
+    botDifficulty: 'casual',
+  };
+
+  // Create persistent pool of 144 physical TileObj instances
+  function createTilePool() {
+    const arr = [];
+    let id = 0;
+    const add = (suit, rank, copies) => {
+      const code = tileCodeFromSuitRank(suit, rank);
+      for (let i = 0; i < copies; i++) {
+        arr.push({
+          id: id++, suit, rank, code, isBonus: isBonusSuit(suit),
+          pos: [0, 0, 0], rot: [0, 0, 0], scale: 0.72,
+          targetPos: [0, 0, 0], targetRot: [0, 0, 0], targetScale: 0.72,
+          arc: null, // { start, end, t, dur, height }
+          phys: null, // Tier-1 ballistic throw/bounce state
+          wobble: 0,
+          wobbleVel: 0,
+          shakeT: 0,
+          visible: true,
+          zone: 'wall',
+          seat: -1,
+          showJinGlow: false,
+          concealed: false,
+          isSelected: false,
+          isHovered: false,
+          isHinted: false,
+          isLastDiscard: false,
+          dimAmt: 0,
+        });
+      }
+    };
+    for (let s = 0; s < 3; s++) for (let r = 1; r <= 9; r++) add(s, r, 4);
+    for (let r = 1; r <= 4; r++) add(SUIT_WIND, r, 4);
+    for (let r = 1; r <= 3; r++) add(SUIT_DRAGON, r, 4);
+    for (let r = 1; r <= 4; r++) add(SUIT_SEASON, r, 1);
+    for (let r = 1; r <= 4; r++) add(SUIT_FLOWER, r, 1);
+    return arr;
+  }
+
+  state.tiles = createTilePool();
+
+  function shuffleArray(a) {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  function sortHand(hand) {
+    hand.sort((a, b) => {
+      // Gold/Jin wildcards float cleanly to the left so players ALWAYS see them!
+      const aj = a.code === state.jinCode ? 0 : 1;
+      const bj = b.code === state.jinCode ? 0 : 1;
+      if (aj !== bj) return aj - bj;
+      if (a.suit !== b.suit) return a.suit - b.suit;
+      return a.rank - b.rank;
+    });
+  }
+
+  // Exact wall geometry: 4 sides × 18 stacks × 2 tiers = 144 tiles!
+  function getWallTransform(idx) {
+    const side = Math.floor(idx / 36); // 0=Bottom, 1=Right, 2=Top, 3=Left (CCW)
+    const inSide = idx % 36;
+    const stack = Math.floor(inSide / 2); // 0..17
+    const tier = inSide % 2;              // 0=bottom, 1=top (draw top first visually)
+    const tileScale = 0.72;
+    const step = 0.655;
+    const offset = (stack - 8.5) * step;
+    const y = tier === 0 ? 0.21 : 0.62;
+    const dist = 6.05;
+
+    if (side === 0) return { pos: [offset, y, dist],  rot: [-Math.PI / 2, 0, 0], scale: tileScale };
+    if (side === 1) return { pos: [dist, y, -offset], rot: [-Math.PI / 2, Math.PI / 2, 0], scale: tileScale };
+    if (side === 2) return { pos: [-offset, y, -dist], rot: [-Math.PI / 2, Math.PI, 0], scale: tileScale };
+    return { pos: [-dist, y, offset], rot: [-Math.PI / 2, -Math.PI / 2, 0], scale: tileScale };
+  }
+
+  // Wait: to show tile back facing UP on the wall, rotate X = +Math.PI/2 (flips face -Y down toward felt!).
+  function getWallFaceDownTransform(idx) {
+    const tf = getWallTransform(idx);
+    tf.rot[0] = Math.PI / 2;
+    return tf;
+  }
+
+  function launchArc(t, endPos, endRot, endScale, dur = 0.30, height = 1.65) {
+    t.phys = null;
+    t.arc = {
+      start: [...t.pos],
+      end: [...endPos],
+      t: 0,
+      dur,
+      height,
+    };
+    t.targetPos = [...endPos];
+    t.targetRot = [...endRot];
+    t.targetScale = endScale;
+  }
+
+  // Tier-1 ballistic tile throw with gravity, mid-air tilt spin, felt bounce & stereo clack!
+  function launchThrow(t, endPos, endRot, endScale, intensity = 1.0) {
+    t.arc = null;
+    t.targetPos = [...endPos];
+    t.targetRot = [...endRot];
+    t.targetScale = endScale;
+    const g = -34.0;
+    const dx = endPos[0] - t.pos[0];
+    const dz = endPos[2] - t.pos[2];
+    const dy = endPos[1] - t.pos[1];
+    // Land slightly short so felt skid slides the tile naturally right into its slot!
+    const dur = clamp(0.24 + Math.hypot(dx, dz) * 0.012, 0.24, 0.36);
+    const landingFrac = 0.90;
+    const vx = (dx / dur) * landingFrac;
+    const vz = (dz / dur) * landingFrac;
+    const vy = (dy - 0.5 * g * dur * dur) / dur;
+    t.phys = {
+      vx, vy, vz,
+      vrx: (Math.random() - 0.5) * 4.5 * intensity,
+      vrz: (Math.random() - 0.5) * 5.2 * intensity,
+      groundY: endPos[1],
+      bounces: 0,
+      intensity: clamp(intensity, 0.55, 1.5),
+      settleT: 0,
+    };
+  }
+
+  function kickRackWobble(hand, centerIdx, strength = 1.0) {
+    for (const off of [-1, 1]) {
+      const nb = hand[centerIdx + off];
+      if (nb) nb.wobbleVel += off * (2.6 + Math.random() * 1.1) * strength;
+    }
+  }
+
+  function snapWallPreview() {
+    state.wall = shuffleArray([...state.tiles]);
+    state.wall.forEach((t, i) => {
+      const tf = getWallFaceDownTransform(i);
+      t.pos = [...tf.pos];
+      t.targetPos = [...tf.pos];
+      t.rot = [...tf.rot];
+      t.targetRot = [...tf.rot];
+      t.scale = tf.scale;
+      t.targetScale = tf.scale;
+      t.zone = 'wall';
+      t.visible = true;
+      t.showJinGlow = false;
+      t.isLastDiscard = false;
+      t.isSelected = false;
+      t.isHovered = false;
+      t.isHinted = false;
+    });
+    state.wallSlotOpen = 0.7;
+  }
+
+    // Single source of truth for player hand spacing (larger tiles for easy readability!)
+  function getPlayerHandMetrics() {
+    const pHand = state.hands[0];
+    const pScale = pHand.length >= 16 ? 0.97 : 1.02;
+    const pStep = 0.92 * pScale;
+    const hasDrawnGap = Boolean(
+      !state.draggingTile
+      && state.justDrawnTile
+      && pHand.length > 0
+      && pHand[pHand.length - 1] === state.justDrawnTile
+      && state.awaitingPlayerDiscard
+    );
+    const totalW = pHand.length * pStep + (hasDrawnGap ? 0.36 : 0);
+    const startX = -totalW * 0.5 + pStep * 0.5;
+    return { pHand, pScale, pStep, hasDrawnGap, totalW, startX };
+  }
+
+  function computeSeatLayouts(revealAll = false) {
+    // --- Seat 0: YOU (Front bottom edge, upright & large for easy pick-up!) ---
+    const { pHand, pScale, pStep, hasDrawnGap, startX } = getPlayerHandMetrics();
+
+    if (state.draggingTile && pHand.includes(state.draggingTile)) {
+      // Bijective slot assignment: mathematically impossible for two tiles to share a slot!
+      const others = pHand.filter(t => t !== state.draggingTile);
+      const insertAt = clamp(state.dragInsertIdx, 0, others.length);
+      const visualCount = state.dragInsertIdx >= 0 ? pHand.length : others.length;
+      const vStartX = -(visualCount * pStep) * 0.5 + pStep * 0.5;
+
+      others.forEach((t, i) => {
+        const slot = state.dragInsertIdx >= 0
+          ? (i < insertAt ? i : i + 1)
+          : i;
+        const x = vStartX + slot * pStep;
+        t.targetPos = [x, 0.72, 8.95];
+        t.targetRot = revealAll ? [-Math.PI / 2, 0, 0] : [-0.34, 0, 0];
+        t.targetScale = pScale;
+        t.concealed = false;
+        t.showJinGlow = (t.code === state.jinCode);
+        t.dimAmt = (state.awaitingPlayerDiscard && t.code === state.jinCode && state.dragDiscardHighlight > 0.2) ? 0.18 : 0;
+      });
+    } else {
+      pHand.forEach((t, idx) => {
+        const isLastDrawn = hasDrawnGap && idx === pHand.length - 1;
+        const x = startX + idx * pStep + (isLastDrawn ? 0.36 : 0);
+        const lift = t.isSelected ? 0.52 : t.isHovered ? 0.24 : t.isHinted ? 0.22 : 0;
+        t.targetPos = [x, 0.72 + lift, 8.95 - (t.isSelected ? 0.14 : 0)];
+        t.targetRot = revealAll ? [-Math.PI / 2, 0, 0] : [-0.34, 0, 0];
+        t.targetScale = pScale;
+        t.concealed = false;
+        t.showJinGlow = (t.code === state.jinCode);
+        t.dimAmt = (state.awaitingPlayerDiscard && t.code === state.jinCode && state.dragDiscardHighlight > 0.2) ? 0.18 : 0;
+      });
+    }
+
+    // --- Opponents: Seats 1 (Right), 2 (Top), 3 (Left) ---
+    for (let s = 1; s < SEAT_COUNT; s++) {
+      const h = state.hands[s];
+      const sc = 0.74;
+      const step = 0.67;
+      const w = h.length * step;
+      h.forEach((t, idx) => {
+        const offset = (idx + 0.5) * step - w * 0.5;
+        if (s === 1) {
+          t.targetPos = [8.55, 0.45, -offset];
+          t.targetRot = revealAll ? [-Math.PI / 2, Math.PI / 2, 0] : [0, Math.PI / 2, 0];
+        } else if (s === 2) {
+          t.targetPos = [-offset, 0.45, -8.55];
+          t.targetRot = revealAll ? [-Math.PI / 2, Math.PI, 0] : [0, Math.PI, 0];
+        } else {
+          t.targetPos = [-8.55, 0.45, offset];
+          t.targetRot = revealAll ? [-Math.PI / 2, -Math.PI / 2, 0] : [0, -Math.PI / 2, 0];
+        }
+        t.targetScale = sc;
+        t.concealed = !revealAll; // NO PEEKING on both faces!
+        t.showJinGlow = revealAll && (t.code === state.jinCode);
+      });
+    }
+
+    // --- Open Melds (face-up right in front of each seat's rack; concealed kongs facedown!) ---
+    for (let s = 0; s < SEAT_COUNT; s++) {
+      let mx = 0;
+      const ms = s === 0 ? 0.72 : 0.64;
+      const mStep = 0.90 * ms;
+      for (const meld of state.melds[s]) {
+        for (const t of meld.tiles) {
+          const isHidden = meld.type === 'ckong' && !revealAll && s !== 0;
+          const rx = isHidden ? Math.PI / 2 : -Math.PI / 2;
+          if (s === 0) {
+            t.targetPos = [5.15 - mx, 0.21, 7.52];
+            t.targetRot = [rx, 0, 0];
+          } else if (s === 1) {
+            t.targetPos = [7.35, 0.20, -4.6 + mx];
+            t.targetRot = [rx, Math.PI / 2, 0];
+          } else if (s === 2) {
+            t.targetPos = [-4.6 + mx, 0.20, -7.35];
+            t.targetRot = [rx, Math.PI, 0];
+          } else {
+            t.targetPos = [-7.35, 0.20, 4.6 - mx];
+            t.targetRot = [rx, -Math.PI / 2, 0];
+          }
+          t.targetScale = ms;
+          t.concealed = isHidden; // Concealed kong stays facedown & masked for other players!
+          t.showJinGlow = false;
+          mx += mStep;
+        }
+        mx += 0.28;
+      }
+    }
+
+    // --- Bonus / Flower / Honor Tiles (face-up neat tray along left side of each seat!) ---
+    for (let s = 0; s < SEAT_COUNT; s++) {
+      const bs = s === 0 ? 0.58 : 0.52;
+      const bStepX = 0.54;
+      const bStepZ = 0.70;
+      state.bonuses[s].forEach((t, idx) => {
+        const col = idx % 8;
+        const row = Math.floor(idx / 8);
+        if (s === 0) {
+          t.targetPos = [-7.25 + col * bStepX, 0.17, 7.62 - row * bStepZ];
+          t.targetRot = [-Math.PI / 2, 0, 0];
+        } else if (s === 1) {
+          t.targetPos = [7.35 - row * bStepZ, 0.16, 4.95 - col * 0.50];
+          t.targetRot = [-Math.PI / 2, Math.PI / 2, 0];
+        } else if (s === 2) {
+          t.targetPos = [4.95 - col * 0.50, 0.16, -7.35 + row * bStepZ];
+          t.targetRot = [-Math.PI / 2, Math.PI, 0];
+        } else {
+          t.targetPos = [-7.35 + row * bStepZ, 0.16, -4.95 + col * 0.50];
+          t.targetRot = [-Math.PI / 2, -Math.PI / 2, 0];
+        }
+        t.targetScale = bs;
+        t.concealed = false;
+        t.showJinGlow = false;
+      });
+    }
+
+    // --- Discard Ponds (6 tiles/row, clean non-clipping grid for up to 24+ discards/player!) ---
+    for (let s = 0; s < SEAT_COUNT; s++) {
+      const ds = 0.66;
+      const colStep = 0.625;
+      const rowStep = 0.84;
+      state.discards[s].forEach((t, idx) => {
+        const col = idx % 6;
+        const row = Math.floor(idx / 6);
+        const across = (col - 2.5) * colStep;
+        const out = 2.42 + (row % 4) * rowStep;
+        const stackY = 0.20 + Math.floor(row / 4) * 0.38;
+        const jitter = (t._yawJitter || 0) * 0.25;
+        if (s === 0) {
+          t.targetPos = [across, stackY, out];
+          t.targetRot = [-Math.PI / 2, jitter, 0];
+        } else if (s === 1) {
+          t.targetPos = [out, stackY, -across];
+          t.targetRot = [-Math.PI / 2, Math.PI / 2 + jitter, 0];
+        } else if (s === 2) {
+          t.targetPos = [-across, stackY, -out];
+          t.targetRot = [-Math.PI / 2, Math.PI + jitter, 0];
+        } else {
+          t.targetPos = [-out, stackY, across];
+          t.targetRot = [-Math.PI / 2, -Math.PI / 2 + jitter, 0];
+        }
+        t.targetScale = ds;
+        t.concealed = false;
+        t.isLastDiscard = (t === state.lastDiscardTile);
+        t.showJinGlow = false;
+      });
+    }
+
+    // --- Jin Indicator Tile (proudly flipped up on the tail wall!) ---
+    if (state.jinIndicator && state.jinIndicator.zone === 'jinIndicator') {
+      const t = state.jinIndicator;
+      t.targetPos = [0, 1.24, -6.05];
+      t.targetRot = [-0.40, 0, 0];
+      t.targetScale = 0.90;
+      t.concealed = false;
+      t.showJinGlow = true;
+    }
+  }
+
+  // Seat display helpers (automatically rotated to local perspective in P2P!)
+  function toVisualSeat(realSeat) {
+    return (realSeat - net.mySeat + 4) % 4;
+  }
+  function seatDisplayName(visualSeat) {
+    const real = (visualSeat + net.mySeat) % 4;
+    if (visualSeat === 0) return net.role === 'solo' ? 'You' : `${net.seats[real].name} (You)`;
+    return net.seats[real] ? net.seats[real].name : PLAYER_NAMES[visualSeat];
+  }
+  function seatDisplayAvatar(visualSeat) {
+    const real = (visualSeat + net.mySeat) % 4;
+    return (net.seats[real] && net.seats[real].avatar) || DEFAULT_AVATARS[visualSeat];
+  }
+
+  function updateRemainingWallUI() {
+    const left = net.role === 'guest'
+      ? Math.max(0, net.guestWallLeft)
+      : Math.max(0, state.tailIdx - state.drawIdx + 1 - RESERVE_TILES);
+    document.getElementById('wall-count').textContent = String(left);
+    document.getElementById('round-label').textContent = `Round ${state.round}`;
+    document.getElementById('player-score').textContent = String(state.scores[0]);
+    for (let s = 0; s < 4; s++) {
+      const badge = document.getElementById(`seat-badge-${s}`);
+      const nameEl = badge.querySelector('.seat-name');
+      const avEl = badge.querySelector('.seat-avatar');
+      if (avEl) avEl.textContent = seatDisplayAvatar(s);
+      if (nameEl) {
+        const tagHtml = `<span class="dealer-tag" id="dealer-${s}" style="display:${s === state.dealerSeat ? 'inline-block' : 'none'};">DEALER</span>`;
+        nameEl.innerHTML = `${escapeHtml(seatDisplayName(s))} ${tagHtml}`;
+      }
+      document.getElementById(`score-${s}`).textContent = String(state.scores[s]);
+      const bPts = state.bonuses[s].reduce((acc, t) => acc + bonusPointsForTile(t.suit), 0);
+      document.getElementById(`bonus-${s}`).textContent = String(bPts);
+      badge.classList.toggle('active', s === state.activeSeat && (state.phase === 'play' || state.phase === 'awaitAction'));
+    }
+    renderer.refreshConsoleTexture(state.activeSeat, left, state.phase === 'shuffling', state.diceVals[0], state.diceVals[1]);
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function getVisibleTileCounts() {
+    const map = {};
+    const bump = (c) => { map[c] = (map[c] || 0) + 1; };
+    for (let s = 0; s < 4; s++) {
+      for (const t of state.discards[s]) bump(t.code);
+      for (const m of state.melds[s]) {
+        if (m.type !== 'ckong' || s === 0) for (const t of m.tiles) bump(t.code);
+      }
+    }
+    if (state.jinIndicator) bump(state.jinIndicator.code);
+    for (const t of state.hands[0]) bump(t.code);
+    return map;
+  }
+
+  function updateTenpaiUI() {
+    const bar = document.getElementById('tenpai-bar');
+    const holder = document.getElementById('tenpai-tiles');
+    if (state.phase !== 'play' && state.phase !== 'awaitAction') {
+      bar.classList.remove('show');
+      return;
+    }
+    const meldsNeeded = 5 - state.melds[0].length;
+    if (state.hands[0].length !== meldsNeeded * 3 + 1 || state.jinCode < 0) {
+      bar.classList.remove('show');
+      return;
+    }
+    const waits = computeTenpaiWaits(state.hands[0], state.melds[0], state.jinCode, getVisibleTileCounts());
+    if (waits.length === 0) {
+      bar.classList.remove('show');
+      return;
+    }
+    holder.innerHTML = '';
+    waits.slice(0, 9).forEach((w) => {
+      const chip = document.createElement('div');
+      chip.className = 'tenpai-chip';
+      const c = document.createElement('canvas');
+      c.width = 60; c.height = 80;
+      drawMiniTileCanvas(c, w.code);
+      chip.appendChild(c);
+      holder.appendChild(chip);
+    });
+    bar.classList.add('show');
+  }
+
+  let toastTimer = null;
+  function showToast(msg, ms = 2200) {
+    const el = document.getElementById('status-toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    if (ms > 0) toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
+  const bubbleTimers = [null, null, null, null];
+  function showBubble(seat, text, gold = false, ms = 1400) {
+    const el = document.getElementById(`bubble-${seat}`);
+    el.textContent = text;
+    el.classList.toggle('gold', gold);
+    el.classList.add('show');
+    clearTimeout(bubbleTimers[seat]);
+    bubbleTimers[seat] = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
+  function showTooltip(tile) {
+    const el = document.getElementById('tile-tooltip');
+    if (!tile) {
+      el.classList.remove('show');
+      return;
+    }
+    const isJin = tile.code === state.jinCode;
+    el.innerHTML = `${tileLabel(tile.code)} ${isJin ? '<span class="gold-pill">★ GOLD WILD</span>' : ''}`;
+    el.classList.add('show');
+  }
+
+  // =========================================================================
+  // 9. AUTOMATIC SORTING TABLE FULL ROUND FLOW
+  // =========================================================================
+
+  function remainingDrawCount() {
+    return (state.tailIdx - state.drawIdx + 1) - RESERVE_TILES;
+  }
+
+  // Always pop TOP tier (odd slot) before BOTTOM tier (even slot) — zero floating tiles!
+  function drawFromFront() {
+    if (state.drawIdx > state.tailIdx || remainingDrawCount() <= 0) return null;
+    const idx = state.drawIdx++;
+    const stack = Math.floor(idx / 2);
+    const slot = (idx % 2 === 0) ? (stack * 2 + 1) : (stack * 2);
+    return state.wall[slot];
+  }
+
+  function drawFromTail() {
+    if (state.tailIdx < state.drawIdx) return null;
+    // tailIdx counts 143(top), 142(bottom), 141(top), 140(bottom)... always pops top first!
+    return state.wall[state.tailIdx--];
+  }
+
+  let roundRunToken = 0;
+
+  async function startAutomaticRound(isFirstStart = false) {
+    if (net.role === 'guest') {
+      net.sendToHost({ type: 'request_next_round' });
+      showToast('Asked host to deal the next round!', 1800);
+      return;
+    }
+    const token = ++roundRunToken;
+    sfx.unlock();
+    hideActionBar();
+    document.getElementById('welcome-overlay').classList.remove('show');
+    document.getElementById('mp-overlay').classList.remove('show');
+    document.getElementById('result-overlay').classList.remove('show');
+    document.getElementById('tenpai-bar').classList.remove('show');
+    document.getElementById('jin-card').style.display = 'none';
+    if (net.role === 'host') {
+      net.broadcast({ type: 'fx_shuffle', round: state.round, dealerSeat: state.dealerSeat, seats: net.getPublicSeats(), botDifficulty: state.botDifficulty });
+    }
+
+    state.phase = 'shuffling';
+    state.busy = true;
+    state.awaitingPlayerDiscard = false;
+    state.selectedTile = null;
+    state.hoveredTile = null;
+    state.hintedTile = null;
+    state.draggingTile = null;
+    state.justDrawnTile = null;
+    state.lastDiscardTile = null;
+    state.jinCode = -1;
+    state.jinIndicator = null;
+    state.hands = [[], [], [], []];
+    state.bonuses = [[], [], [], []];
+    state.melds = [[], [], [], []];
+    state.discards = [[], [], [], []];
+    state.turnCount = 0;
+    updateRemainingWallUI();
+
+    // STEP 1: Center elevator pit opens & ALL 144 tiles drop/sweep into the automatic table pit!
+    showToast('Automatic table clearing & opening center pit...', 0);
+    sfx.playElevatorWhoosh();
+    await animateVal('lidOpen', 1.0, 0.42);
+    if (token !== roundRunToken) return;
+
+    state.tiles.forEach((t, i) => {
+      t.isSelected = false; t.isHovered = false; t.isHinted = false;
+      t.isLastDiscard = false; t.showJinGlow = false; t.dimAmt = 0;
+      const delay = isFirstStart ? 0 : (i % 12) * 0.015;
+      setTimeout(() => {
+        if (token !== roundRunToken) return;
+        launchArc(
+          t,
+          [(Math.random() - 0.5) * 1.9, -1.65 - Math.random() * 0.4, (Math.random() - 0.5) * 1.9],
+          [Math.random() * 5, Math.random() * 5, Math.random() * 5],
+          0.65,
+          0.42,
+          0.8 + Math.random() * 0.7
+        );
+      }, delay * 1000);
+    });
+    sfx.startShuffleMachine();
+    await sleep(660);
+    if (token !== roundRunToken) { sfx.stopShuffleMachine(); return; }
+
+    // STEP 2: Close pit lid while tiles rattle & sort internally!
+    showToast('Shuffling & stacking 144 tiles inside table...', 0);
+    state.shuffleRumble = 1.0;
+    await animateVal('lidOpen', 0.0, 0.34);
+    await sleep(820);
+    if (token !== roundRunToken) { sfx.stopShuffleMachine(); return; }
+    state.shuffleRumble = 0;
+    sfx.stopShuffleMachine();
+
+    // Shuffle logical wall deck
+    state.wall = shuffleArray([...state.tiles]);
+    state.drawIdx = 0;
+    state.tailIdx = TOTAL_TILES - 1;
+    state.wall.forEach((t, idx) => {
+      const tf = getWallFaceDownTransform(idx);
+      t.zone = 'wall';
+      t.pos = [tf.pos[0], -0.95, tf.pos[2]];
+      t.targetPos = [tf.pos[0], -0.95, tf.pos[2]];
+      t.rot = [...tf.rot];
+      t.targetRot = [...tf.rot];
+      t.scale = tf.scale;
+      t.targetScale = tf.scale;
+      t.visible = true;
+      t.arc = null;
+      t._yawJitter = (Math.random() - 0.5) * 0.08;
+    });
+
+    // STEP 3: Open 4 elevator slits & rise the 4 gleaming double-stacked walls straight up!
+    showToast('Rising 4 freshly stacked walls!', 0);
+    sfx.playElevatorWhoosh();
+    await animateVal('wallSlotOpen', 1.0, 0.25);
+    state.wall.forEach((t, idx) => {
+      const tf = getWallFaceDownTransform(idx);
+      const side = Math.floor(idx / 36);
+      setTimeout(() => {
+        if (token !== roundRunToken) return;
+        t.targetPos = [...tf.pos];
+      }, side * 90 + (idx % 36) * 6);
+    });
+    await sleep(880);
+    if (token !== roundRunToken) return;
+
+    // STEP 4: Roll 2 real 3D dice inside the acrylic dome!
+    showToast('Rolling dice...', 0);
+    sfx.playDice();
+    state.diceVals = [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)];
+    state.diceSpinning = true;
+    await sleep(820);
+    if (token !== roundRunToken) return;
+    state.diceSpinning = false;
+    state.diceVals.forEach((v, i) => {
+      setDiceFacePose(state.dice[i], v);
+      state.dice[i].y = 0.42 + i * 0.08;
+      state.dice[i].vy = 0.6;
+      state.dice[i].settling = true;
+    });
+    showToast(`Rolled ${state.diceVals[0]} + ${state.diceVals[1]} · ${seatDisplayName(state.dealerSeat)} deals!`, 1100);
+    await sleep(500);
+    if (token !== roundRunToken) return;
+
+    // STEP 5: Rapid animated dealing (4-tile batches × 4 rounds = 16 each, +1 to Dealer = 17!)
+    showToast('Dealing 16-tile Fujian hands...', 0);
+    for (let batch = 0; batch < 4; batch++) {
+      for (let off = 0; off < 4; off++) {
+        const seat = (state.dealerSeat + off) % 4;
+        for (let k = 0; k < 4; k++) {
+          const t = drawFromFront();
+          if (!t) continue;
+          t.zone = 'hand';
+          t.seat = seat;
+          state.hands[seat].push(t);
+        }
+        computeSeatLayouts(false);
+        state.hands[seat].slice(-4).forEach((t) => {
+          launchArc(t, t.targetPos, t.targetRot, t.targetScale, 0.28, 1.85);
+        });
+        sfx.playClack(1.0 + batch * 0.06, 0.42);
+        await sleep(75);
+        if (token !== roundRunToken) return;
+      }
+    }
+    // Dealer gets 17th tile!
+    const extra = drawFromFront();
+    if (extra) {
+      extra.zone = 'hand';
+      extra.seat = state.dealerSeat;
+      state.hands[state.dealerSeat].push(extra);
+      if (state.dealerSeat === 0) state.justDrawnTile = extra;
+      computeSeatLayouts(false);
+      launchArc(extra, extra.targetPos, extra.targetRot, extra.targetScale, 0.28, 2.0);
+    }
+    sortHand(state.hands[0]);
+    computeSeatLayouts(false);
+    updateRemainingWallUI();
+    await sleep(420);
+    if (token !== roundRunToken) return;
+
+    // STEP 6: Automatic Bonus / Flower / Honor Replacement (补花)!
+    showToast('Replacing Flowers, Seasons, Winds & Dragons (+★ Bonus)...', 0);
+    await replaceAllInitialBonuses(token);
+    if (token !== roundRunToken) return;
+
+    // STEP 7: Open the Jin (开金) — Flip a suited tile from the tail wall!
+    let indicator = drawFromTail();
+    while (indicator && indicator.isBonus) {
+      indicator.zone = 'bonus';
+      indicator.seat = state.dealerSeat;
+      state.bonuses[state.dealerSeat].push(indicator);
+      sfx.playFlower();
+      computeSeatLayouts(false);
+      launchArc(indicator, indicator.targetPos, indicator.targetRot, indicator.targetScale, 0.34, 2.4);
+      showBubble(state.dealerSeat, `Bonus +${bonusPointsForTile(indicator.suit)}★`, true);
+      await sleep(360);
+      if (token !== roundRunToken) return;
+      indicator = drawFromTail();
+    }
+    state.jinIndicator = indicator;
+    state.jinCode = indicator.code;
+    indicator.zone = 'jinIndicator';
+    computeSeatLayouts(false);
+    launchArc(indicator, indicator.targetPos, indicator.targetRot, indicator.targetScale, 0.45, 2.8);
+    sfx.playJinReveal();
+    fx.burst(42, 'gold', window.innerWidth * 0.5, window.innerHeight * 0.30);
+
+    // Show HUD Gold/Jin card!
+    drawMiniTileCanvas(document.getElementById('jin-canvas'), state.jinCode);
+    document.getElementById('jin-name').textContent = tileLabel(state.jinCode);
+    document.getElementById('jin-card').style.display = 'flex';
+
+    // Re-sort player's hand so Gold wildcards shine neatly on the left!
+    sortHand(state.hands[0]);
+    computeSeatLayouts(false);
+    updateRemainingWallUI();
+    showToast(`★ GOLD (Jin) is ${tileLabel(state.jinCode)}! Wildcard active!`, 2800);
+    await sleep(950);
+    if (token !== roundRunToken) return;
+
+    // Begin play! Check Qiang Jin (first-turn Gold win) for dealer AND non-dealers taking in the flipped Jin!
+    state.phase = 'play';
+    state.busy = false;
+    state.activeSeat = state.dealerSeat;
+    state.dealerFirstTurn = true;
+    addLogEntry(`Round ${state.round} · Gold (Jin) is ${tileLabel(state.jinCode)}`, 'jin', true);
+    updateRemainingWallUI();
+    net.broadcastSync('jin', null, `★ GOLD (Jin) is ${tileLabel(state.jinCode)}!`);
+
+    // Check non-dealers for Qiang Jin (first-turn win by taking in the flipped Jin tile as their 17th tile!)
+    for (let off = 1; off <= 3; off++) {
+      const s = (state.dealerSeat + off) % 4;
+      const qjWin = checkWinningHand(state.hands[s].concat([indicator]), state.melds[s], state.jinCode, true, true);
+      if (!qjWin) continue;
+      state.activeSeat = s;
+      updateRemainingWallUI();
+      if (s === 0) {
+        net.broadcastSync(null, null, `Waiting for ${seatDisplayName(0)}...`);
+        const takeIt = await new Promise((resolve) => {
+          const bar = document.getElementById('action-bar');
+          bar.innerHTML = '';
+          state.phase = 'awaitAction';
+          const wb = document.createElement('button');
+          wb.className = 'act-btn act-win';
+          wb.innerHTML = `✨ Qiang Jin! ${qjWin.titleCN}`;
+          wb.onclick = () => { hideActionBar(); state.phase = 'play'; resolve(true); };
+          const sb = document.createElement('button');
+          sb.className = 'act-btn act-skip';
+          sb.textContent = 'Skip';
+          sb.onclick = () => { hideActionBar(); state.phase = 'play'; resolve(false); };
+          bar.appendChild(wb); bar.appendChild(sb); bar.classList.add('show');
+          showToast(`★ Qiang Jin! You can win by taking in the Gold (${tileShortName(state.jinCode)})!`, 0);
+        });
+        if (takeIt) { await declareWin(0, qjWin, indicator, -1); return; }
+      } else if (net.isRemoteHuman(s)) {
+        const resp = await net.awaitRemoteAction(s, {
+          kind: 'claim', discarder: state.dealerSeat, tileCode: indicator.code,
+          win: { title: `Qiang Jin! ${qjWin.title}`, titleCN: '抢金' },
+          canKong: false, canPong: false, chows: [],
+        }, false);
+        if (state.phase !== 'play') return;
+        if (resp && resp.kind === 'win') { await declareWin(s, qjWin, indicator, -1); return; }
+      } else {
+        await sleep(500);
+        await declareWin(s, qjWin, indicator, -1);
+        return;
+      }
+    }
+
+    state.activeSeat = state.dealerSeat;
+    updateRemainingWallUI();
+    await handleSeatTurnStart(state.dealerSeat, true);
+  }
+
+  async function replaceAllInitialBonuses(token) {
+    let anyReplaced = true;
+    while (anyReplaced) {
+      anyReplaced = false;
+      for (let s = 0; s < 4; s++) {
+        const bonusIdx = [];
+        state.hands[s].forEach((t, i) => { if (t.isBonus) bonusIdx.push(i); });
+        if (bonusIdx.length === 0) continue;
+        anyReplaced = true;
+        // Move all bonus tiles in this wave
+        for (let k = bonusIdx.length - 1; k >= 0; k--) {
+          const t = state.hands[s].splice(bonusIdx[k], 1)[0];
+          t.zone = 'bonus';
+          t.seat = s;
+          state.bonuses[s].push(t);
+          const rep = drawFromTail();
+          if (rep) {
+            rep.zone = 'hand';
+            rep.seat = s;
+            state.hands[s].push(rep);
+          }
+        }
+        sfx.playFlower();
+        if (s === 0) showBubble(0, `Bonus +${bonusIdx.length}!`, true, 1200);
+        else showBubble(s, `Flower!`, true, 1000);
+        sortHand(state.hands[0]);
+        computeSeatLayouts(false);
+        state.bonuses[s].slice(-bonusIdx.length).forEach(t => {
+          launchArc(t, t.targetPos, t.targetRot, t.targetScale, 0.30, 1.9);
+        });
+        updateRemainingWallUI();
+        await sleep(300);
+        if (token !== roundRunToken) return;
+      }
+    }
+    sortHand(state.hands[0]);
+    computeSeatLayouts(false);
+    await sleep(220);
+  }
+
+  async function replaceBonusesForDraw(seat, tile) {
+    let cur = tile;
+    // Compute wall/bonus replacement for live draws and log it cleanly!
+    while (cur && cur.isBonus) {
+      cur.zone = 'bonus';
+      cur.seat = seat;
+      state.bonuses[seat].push(cur);
+      sfx.playFlower();
+      showBubble(seat, `${tileShortName(cur.code)} +${bonusPointsForTile(cur.suit)}★`, true, 1300);
+      addLogEntry(`${seatDisplayName(toVisualSeat(seat))} replaced ${tileShortName(cur.code)} (+${bonusPointsForTile(cur.suit)}★)`, 'bonus', true);
+      computeSeatLayouts(false);
+      launchArc(cur, cur.targetPos, cur.targetRot, cur.targetScale, 0.32, 2.0);
+      updateRemainingWallUI();
+      net.broadcastSync('flower', null, null);
+      await sleep(360);
+      cur = drawFromTail();
+      if (!cur) return null;
+      cur.zone = 'hand';
+      cur.seat = seat;
+    }
+    return cur;
+  }
+
+  async function animateVal(prop, target, durSec) {
+    const start = state[prop];
+    const t0 = performance.now();
+    return new Promise((resolve) => {
+      function step(now) {
+        const p = clamp((now - t0) / (durSec * 1000), 0, 1);
+        state[prop] = lerp(start, target, smoothstep(p));
+        if (p < 1) requestAnimationFrame(step);
+        else resolve();
+      }
+      requestAnimationFrame(step);
+    });
+  }
+
+  function setDiceFacePose(d, val) {
+    // Orient box face (1..6) straight UP (+Y)
+    const poses = {
+      1: [Math.PI / 2, 0.2, 0],
+      2: [0, 0.3, 0],
+      3: [0, -0.2, Math.PI / 2],
+      4: [0, 0.15, -Math.PI / 2],
+      5: [Math.PI, 0.2, 0],
+      6: [-Math.PI / 2, -0.2, 0],
+    };
+    const p = poses[val] || poses[1];
+    d.rx = p[0]; d.ry = p[1]; d.rz = p[2]; d.y = 0;
+  }
+
+  // =========================================================================
+  // 10. TURN LOOP, ACTIONS (Chow / Pong / Kong / Win), & AI
+  // =========================================================================
+
+  function hideActionBar() {
+    const bar = document.getElementById('action-bar');
+    bar.classList.remove('show');
+    bar.innerHTML = '';
+    state.pendingPlayerAction = null;
+  }
+
+  async function drawTileAndStartTurn(seat) {
+    if (state.phase !== 'play') return;
+    if (remainingDrawCount() <= 0) {
+      endRoundDraw();
+      return;
+    }
+    state.activeSeat = seat;
+    updateRemainingWallUI();
+
+    let drawn = drawFromFront();
+    if (!drawn) { endRoundDraw(); return; }
+    drawn.zone = 'hand';
+    drawn.seat = seat;
+    drawn = await replaceBonusesForDraw(seat, drawn);
+    if (!drawn) { endRoundDraw(); return; }
+
+    state.hands[seat].push(drawn);
+    if (seat === 0) {
+      state.justDrawnTile = drawn;
+      sfx.playClack(1.18, 0.52);
+    }
+    computeSeatLayouts(false);
+    launchArc(drawn, drawn.targetPos, drawn.targetRot, drawn.targetScale, 0.28, 1.55);
+    updateRemainingWallUI();
+    await sleep(220);
+    await handleSeatTurnStart(seat, false);
+  }
+
+  function findSelfKongs(seat) {
+    const hand = state.hands[seat];
+    const counts = {};
+    for (const t of hand) {
+      if (t.code === state.jinCode || t.suit > 2) continue;
+      (counts[t.code] = counts[t.code] || []).push(t);
+    }
+    const res = [];
+    // Concealed kong (4 in hand)
+    for (const codeStr of Object.keys(counts)) {
+      if (counts[codeStr].length === 4) {
+        res.push({ type: 'ckong', code: Number(codeStr), tiles: counts[codeStr] });
+      }
+    }
+    // Added kong (1 in hand matching an exposed pong!)
+    for (const m of state.melds[seat]) {
+      if (m.type === 'pong') {
+        const match = hand.find(t => t.code === m.tiles[0].code && t.code !== state.jinCode);
+        if (match) res.push({ type: 'akong', meld: m, tile: match, code: match.code });
+      }
+    }
+    return res;
+  }
+
+  function getDangerContext(seat) {
+    let maxOpponentMelds = 0;
+    const recentDiscards = new Set();
+    for (let s = 0; s < 4; s++) {
+      if (s !== seat && state.melds[s].length > maxOpponentMelds) {
+        maxOpponentMelds = state.melds[s].length;
+      }
+      const d = state.discards[s];
+      for (let i = Math.max(0, d.length - 3); i < d.length; i++) {
+        recentDiscards.add(d[i].code);
+      }
+    }
+    return { maxOpponentMelds, wallLeft: remainingDrawCount(), recentDiscards };
+  }
+
+  async function handleSeatTurnStart(seat, isOpening) {
+    if (state.phase !== 'play') return;
+    state.activeSeat = seat;
+    state.hasDiscardedThisTurn = false;
+    state.hintedTile = null;
+    updateRemainingWallUI();
+
+    const isQiangJin = isOpening && state.dealerFirstTurn && seat === state.dealerSeat;
+    const winRes = checkWinningHand(state.hands[seat], state.melds[seat], state.jinCode, true, isQiangJin);
+    const selfKongs = findSelfKongs(seat);
+
+    if (seat === 0) {
+      updateTenpaiUI();
+      if (winRes || selfKongs.length > 0) {
+        state.awaitingPlayerDiscard = false;
+        net.broadcastSync(null, null, `Waiting for ${seatDisplayName(0)}...`);
+        showSelfActionBar(winRes, selfKongs);
+      } else {
+        state.awaitingPlayerDiscard = true;
+        showToast('Your turn — drag to felt or click twice to discard', 0);
+        net.broadcastSync(null, null, `${seatDisplayName(0)}'s turn`);
+      }
+    } else if (net.isRemoteHuman(seat)) {
+      // Remote human friend's turn!
+      state.awaitingPlayerDiscard = false;
+      const rName = net.seats[seat].name;
+      if (winRes || selfKongs.length > 0) {
+        showToast(`Waiting for ${rName}...`, 0);
+        const prompt = {
+          kind: 'self',
+          win: winRes ? { title: winRes.title, titleCN: winRes.titleCN } : null,
+          kongs: selfKongs.map((kg, idx) => ({ idx, code: kg.code, label: tileShortName(kg.code) })),
+        };
+        const resp = await net.awaitRemoteAction(seat, prompt, false);
+        if (state.phase !== 'play') return;
+        if (resp && resp.kind === 'win' && winRes) {
+          await declareWin(seat, winRes, null, -1);
+          return;
+        }
+        if (resp && resp.kind === 'self_kong' && selfKongs[resp.kongIdx]) {
+          await executeSelfKong(seat, selfKongs[resp.kongIdx]);
+          return;
+        }
+        // Remote chose Keep Playing -> now wait for their discard!
+      }
+      showToast(`Waiting for ${rName} to discard...`, 0);
+      const discResp = await net.awaitRemoteAction(seat, null, true);
+      if (state.phase !== 'play') return;
+      if (discResp && discResp.kind === 'discard') {
+        const tile = state.hands[seat].find(t => t.id === discResp.tileId && t.code !== state.jinCode);
+        if (tile) {
+          await executeDiscard(seat, tile);
+          return;
+        }
+      }
+      // Fallback if disconnected mid-turn -> bot plays cleanly so table never freezes!
+      const fallback = chooseBestDiscard(state.hands[seat], state.jinCode, getVisibleTileCounts(), state.botDifficulty, state.melds[seat], getDangerContext(seat));
+      if (fallback) await executeDiscard(seat, fallback);
+    } else {
+      // AI turn scaled by bot difficulty!
+      net.broadcastSync(null, null, null);
+      const cfg = BOT_LEVELS[state.botDifficulty] || BOT_LEVELS.casual;
+      await sleep(cfg.thinkMin + Math.random() * (cfg.thinkMax - cfg.thinkMin));
+      if (state.phase !== 'play') return;
+      if (winRes) {
+        await declareWin(seat, winRes, null, -1);
+        return;
+      }
+      if (selfKongs.length > 0 && Math.random() < cfg.kongChance) {
+        await executeSelfKong(seat, selfKongs[0]);
+        return;
+      }
+      if (Math.random() < 0.08 && cfg.quips.length) {
+        const q = cfg.quips[Math.floor(Math.random() * cfg.quips.length)];
+        showBubble(seat, q, false, 1100);
+        net.broadcastSync(null, { seat, text: q, gold: false }, null);
+      }
+      const chosen = chooseBestDiscard(
+        state.hands[seat],
+        state.jinCode,
+        getVisibleTileCounts(),
+        state.botDifficulty,
+        state.melds[seat],
+        getDangerContext(seat)
+      );
+      if (chosen) {
+        await executeDiscard(seat, chosen);
+      }
+    }
+  }
+
+  function showSelfActionBar(winRes, selfKongs) {
+    const bar = document.getElementById('action-bar');
+    bar.innerHTML = '';
+    state.phase = 'awaitAction';
+
+    if (winRes) {
+      const btn = document.createElement('button');
+      btn.className = 'act-btn act-win';
+      btn.innerHTML = `✨ Win! ${winRes.titleCN}`;
+      btn.onclick = () => {
+        hideActionBar();
+        state.phase = 'play';
+        declareWin(0, winRes, null, -1);
+      };
+      bar.appendChild(btn);
+    }
+
+    if (selfKongs.length > 0) {
+      selfKongs.forEach((kg) => {
+        const btn = document.createElement('button');
+        btn.className = 'act-btn act-kong';
+        btn.innerHTML = `Kong ${tileShortName(kg.code)}`;
+        btn.onclick = () => {
+          hideActionBar();
+          state.phase = 'play';
+          executeSelfKong(0, kg);
+        };
+        bar.appendChild(btn);
+      });
+    }
+
+    const skip = document.createElement('button');
+    skip.className = 'act-btn act-skip';
+    skip.textContent = 'Keep Playing';
+    skip.onclick = () => {
+      hideActionBar();
+      state.phase = 'play';
+      state.awaitingPlayerDiscard = true;
+      showToast('Pick a tile to discard!', 0);
+    };
+    bar.appendChild(skip);
+    bar.classList.add('show');
+    showToast(winRes ? `★ You can win with ${winRes.title}!` : 'You can declare a Kong!', 0);
+  }
+
+  async function executeSelfKong(seat, kg) {
+    const isConcealed = kg.type === 'ckong';
+    showBubble(seat, isConcealed ? 'Concealed Kong!' : 'Kong! +★', true, 1200);
+    sfx.playMeld();
+    if (isConcealed) {
+      kg.tiles.forEach((t) => {
+        const idx = state.hands[seat].indexOf(t);
+        if (idx >= 0) state.hands[seat].splice(idx, 1);
+        t.zone = 'meld';
+        t.showJinGlow = false;
+        t.concealed = seat !== 0;
+      });
+      state.melds[seat].push({ type: 'ckong', tiles: kg.tiles });
+      // NEVER reveal the tile faces of a concealed kong to other players!
+      addLogEntry(`${logActorName(seat)} declared a Concealed Kong (facedown)`, 'meld', true);
+    } else {
+      const idx = state.hands[seat].indexOf(kg.tile);
+      if (idx >= 0) state.hands[seat].splice(idx, 1);
+      kg.tile.zone = 'meld';
+      kg.tile.concealed = false;
+      kg.meld.type = 'kong';
+      kg.meld.tiles.push(kg.tile);
+      addLogEntry(`${logActorName(seat)} upgraded Kong ${tileShortName(kg.code)}`, 'meld', true);
+    }
+    state.activeSeat = seat;
+    computeSeatLayouts(false);
+    updateRemainingWallUI();
+    net.broadcastSync('meld', { seat, text: isConcealed ? 'Concealed Kong!' : 'Kong!', gold: true }, null);
+    await sleep(320);
+
+    // Draw replacement tile from tail wall!
+    let rep = drawFromTail();
+    if (!rep) { endRoundDraw(); return; }
+    rep.zone = 'hand';
+    rep.seat = seat;
+    rep = await replaceBonusesForDraw(seat, rep);
+    if (!rep) { endRoundDraw(); return; }
+    state.hands[seat].push(rep);
+    if (seat === 0) state.justDrawnTile = rep;
+    computeSeatLayouts(false);
+    launchArc(rep, rep.targetPos, rep.targetRot, rep.targetScale, 0.30, 1.8);
+    updateRemainingWallUI();
+    net.broadcastSync(null, null, null);
+    await sleep(300);
+    await handleSeatTurnStart(seat, false);
+  }
+
+  async function executeDiscard(seat, tile, tossIntensity = 1.0) {
+    // Guest delegates discards to Host!
+    if (net.role === 'guest') {
+      if (tile.code === state.jinCode) {
+        tile.shakeT = 0.42;
+        sfx.playBoop();
+        showToast("Gold (Jin) wildcard can't be discarded — keep it!", 2200);
+        computeSeatLayouts(false);
+        return;
+      }
+      state.awaitingPlayerDiscard = false;
+      state.selectedTile = null;
+      state.justDrawnTile = null;
+      showTooltip(null);
+      sfx.playPick(sfx.panFromX(tile.pos[0]));
+      net.sendToHost({ type: 'action', kind: 'discard', tileId: tile.id });
+      return;
+    }
+
+    if (state.phase !== 'play') return;
+    if (seat === 0 && tile.code === state.jinCode) {
+      tile.shakeT = 0.42;
+      sfx.playBoop();
+      showToast("Gold (Jin) wildcard can't be discarded — keep it!", 2200);
+      computeSeatLayouts(false);
+      return;
+    }
+
+    const idx = state.hands[seat].indexOf(tile);
+    if (idx < 0) return;
+    state.hands[seat].splice(idx, 1);
+    tile.zone = 'discard';
+    tile.seat = seat;
+    tile.isSelected = false;
+    tile.isHovered = false;
+    tile.isHinted = false;
+    tile.showJinGlow = false;
+    tile.dimAmt = 0;
+
+    state.lastDiscardTile = tile;
+    state.lastDiscardSeat = seat;
+    state.discards[seat].push(tile);
+    if (seat === 0) {
+      state.awaitingPlayerDiscard = false;
+      state.selectedTile = null;
+      state.justDrawnTile = null;
+      state.dealerFirstTurn = false;
+      showTooltip(null);
+    }
+    state.turnCount++;
+
+    computeSeatLayouts(false);
+    launchThrow(tile, tile.targetPos, tile.targetRot, tile.targetScale, tossIntensity);
+    sfx.playPick(sfx.panFromX(tile.pos[0]));
+    addLogEntry(`${logActorName(seat)} discarded ${tileShortName(tile.code)}`, 'discard', true);
+    updateRemainingWallUI();
+    updateTenpaiUI();
+    net.broadcastSync('discard', null, null);
+
+    await sleep(360);
+    await checkClaimsAfterDiscard(seat, tile);
+  }
+
+  async function checkClaimsAfterDiscard(discarder, tile) {
+    if (state.phase !== 'play') return;
+
+    // 1. Check Win claims (Hu) from all other seats (CCW priority)
+    for (let off = 1; off <= 3; off++) {
+      const s = (discarder + off) % 4;
+      const winRes = checkWinningHand(state.hands[s].concat([tile]), state.melds[s], state.jinCode, false, false);
+      if (winRes) {
+        if (s === 0) {
+          const canKong = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).length === 3;
+          const canPong = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).length >= 2;
+          const chows = ((discarder + 1) % 4 === 0) ? getChowCombos(state.hands[0], tile, state.jinCode) : [];
+          showClaimActionBar(tile, discarder, winRes, canKong, canPong, chows);
+          return;
+        } else if (net.isRemoteHuman(s)) {
+          const canKong = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).length === 3;
+          const canPong = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).length >= 2;
+          const chows = ((discarder + 1) % 4 === s) ? getChowCombos(state.hands[s], tile, state.jinCode) : [];
+          const prompt = {
+            kind: 'claim',
+            discarder,
+            tileCode: tile.code,
+            win: { title: winRes.title, titleCN: winRes.titleCN },
+            canKong,
+            canPong,
+            chows: chows.map((c, idx) => ({ idx, ranks: c.ranks, codes: c.codes })),
+          };
+          state.activeSeat = s;
+          updateRemainingWallUI();
+          net.broadcastSync(null, null, `Waiting for ${net.seats[s].name}...`);
+          showToast(`Waiting for ${net.seats[s].name}...`, 0);
+          const resp = await net.awaitRemoteAction(s, prompt, false);
+          if (state.phase !== 'play') return;
+          if (resp && resp.kind === 'win') { await declareWin(s, winRes, tile, discarder); return; }
+          if (resp && resp.kind === 'kong' && canKong) {
+            const m = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 3);
+            await executeClaim(s, 'kong', tile, discarder, m); return;
+          }
+          if (resp && resp.kind === 'pong' && canPong) {
+            const m = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 2);
+            await executeClaim(s, 'pong', tile, discarder, m); return;
+          }
+          if (resp && resp.kind === 'chow' && chows[resp.chowIdx]) {
+            await executeClaim(s, 'chow', tile, discarder, chows[resp.chowIdx].pair); return;
+          }
+        } else {
+          await sleep(380);
+          await declareWin(s, winRes, tile, discarder);
+          return;
+        }
+      }
+    }
+
+    // 2. Gather Kong / Pong / Chow opportunities
+    let aiClaim = null;
+    for (let off = 1; off <= 3; off++) {
+      const s = (discarder + off) % 4;
+      const match = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode);
+      const canKong = match.length === 3;
+      const canPong = match.length >= 2;
+      const chows = ((discarder + 1) % 4 === s) ? getChowCombos(state.hands[s], tile, state.jinCode) : [];
+
+      if (s === 0 && (canKong || canPong || chows.length > 0)) {
+        showClaimActionBar(tile, discarder, null, canKong, canPong, chows);
+        return;
+      }
+
+      if (net.isRemoteHuman(s) && (canKong || canPong || chows.length > 0)) {
+        const prompt = {
+          kind: 'claim',
+          discarder,
+          tileCode: tile.code,
+          win: null,
+          canKong,
+          canPong,
+          chows: chows.map((c, idx) => ({ idx, ranks: c.ranks, codes: c.codes })),
+        };
+        state.activeSeat = s;
+        updateRemainingWallUI();
+        net.broadcastSync(null, null, `Waiting for ${net.seats[s].name}...`);
+        showToast(`Waiting for ${net.seats[s].name}...`, 0);
+        const resp = await net.awaitRemoteAction(s, prompt, false);
+        if (state.phase !== 'play') return;
+        if (resp && resp.kind === 'kong' && canKong) {
+          await executeClaim(s, 'kong', tile, discarder, match.slice(0, 3)); return;
+        }
+        if (resp && resp.kind === 'pong' && canPong) {
+          await executeClaim(s, 'pong', tile, discarder, match.slice(0, 2)); return;
+        }
+        if (resp && resp.kind === 'chow' && chows[resp.chowIdx]) {
+          await executeClaim(s, 'chow', tile, discarder, chows[resp.chowIdx].pair); return;
+        }
+        continue;
+      }
+
+      if (s !== 0 && !net.isRemoteHuman(s)) {
+        if (canKong && !aiClaim && shouldAIClaim(state.hands[s], state.melds[s], 'kong', tile, null, state.jinCode, state.botDifficulty)) {
+          aiClaim = { s, type: 'kong', tiles: match };
+        } else if (canPong && !aiClaim && shouldAIClaim(state.hands[s], state.melds[s], 'pong', tile, null, state.jinCode, state.botDifficulty)) {
+          aiClaim = { s, type: 'pong', tiles: match.slice(0, 2) };
+        } else if (chows.length > 0 && !aiClaim && shouldAIClaim(state.hands[s], state.melds[s], 'chow', tile, chows[0].pair, state.jinCode, state.botDifficulty)) {
+          aiClaim = { s, type: 'chow', combo: chows[0] };
+        }
+      }
+    }
+
+    if (aiClaim) {
+      await sleep(360);
+      await executeClaim(aiClaim.s, aiClaim.type, tile, discarder, aiClaim.tiles || aiClaim.combo.pair);
+      return;
+    }
+
+    // No claims -> Next player draws!
+    const nextSeat = (discarder + 1) % 4;
+    await drawTileAndStartTurn(nextSeat);
+  }
+
+  function showClaimActionBar(tile, discarder, winRes, canKong, canPong, chows) {
+    const bar = document.getElementById('action-bar');
+    bar.innerHTML = '';
+    state.phase = 'awaitAction';
+
+    const proceedWithoutPlayer = async () => {
+      hideActionBar();
+      state.phase = 'play';
+      // Check if another human friend or bot wants to claim instead
+      for (let off = 1; off <= 3; off++) {
+        const s = (discarder + off) % 4;
+        if (s === 0) continue;
+        const m = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode);
+        const canK = m.length === 3;
+        const canP = m.length >= 2;
+        const ch = ((discarder + 1) % 4 === s) ? getChowCombos(state.hands[s], tile, state.jinCode) : [];
+        if (net.isRemoteHuman(s)) {
+          if (!canK && !canP && ch.length === 0) continue;
+          state.activeSeat = s;
+          updateRemainingWallUI();
+          net.broadcastSync(null, null, `Waiting for ${net.seats[s].name}...`);
+          const resp = await net.awaitRemoteAction(s, {
+            kind: 'claim', discarder, tileCode: tile.code, win: null,
+            canKong: canK, canPong: canP,
+            chows: ch.map((c, idx) => ({ idx, ranks: c.ranks, codes: c.codes })),
+          }, false);
+          if (state.phase !== 'play') return;
+          if (resp && resp.kind === 'kong' && canK) { await executeClaim(s, 'kong', tile, discarder, m); return; }
+          if (resp && resp.kind === 'pong' && canP) { await executeClaim(s, 'pong', tile, discarder, m.slice(0, 2)); return; }
+          if (resp && resp.kind === 'chow' && ch[resp.chowIdx]) { await executeClaim(s, 'chow', tile, discarder, ch[resp.chowIdx].pair); return; }
+          continue;
+        }
+        if (canK && shouldAIClaim(state.hands[s], state.melds[s], 'kong', tile, null, state.jinCode, state.botDifficulty)) {
+          await executeClaim(s, 'kong', tile, discarder, m); return;
+        }
+        if (canP && shouldAIClaim(state.hands[s], state.melds[s], 'pong', tile, null, state.jinCode, state.botDifficulty)) {
+          await executeClaim(s, 'pong', tile, discarder, m.slice(0, 2)); return;
+        }
+      }
+      await drawTileAndStartTurn((discarder + 1) % 4);
+    };
+
+    if (winRes) {
+      const btn = document.createElement('button');
+      btn.className = 'act-btn act-win';
+      btn.innerHTML = `✨ Win! ${winRes.titleCN}`;
+      btn.onclick = () => {
+        hideActionBar();
+        state.phase = 'play';
+        declareWin(0, winRes, tile, discarder);
+      };
+      bar.appendChild(btn);
+    }
+
+    if (canKong) {
+      const btn = document.createElement('button');
+      btn.className = 'act-btn act-kong';
+      btn.innerHTML = `Kong ${tileShortName(tile.code)}`;
+      btn.onclick = () => {
+        hideActionBar();
+        state.phase = 'play';
+        const m = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 3);
+        executeClaim(0, 'kong', tile, discarder, m);
+      };
+      bar.appendChild(btn);
+    }
+
+    if (canPong) {
+      const btn = document.createElement('button');
+      btn.className = 'act-btn act-pong';
+      btn.innerHTML = `Pong ${tileShortName(tile.code)}`;
+      btn.onclick = () => {
+        hideActionBar();
+        state.phase = 'play';
+        const m = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 2);
+        executeClaim(0, 'pong', tile, discarder, m);
+      };
+      bar.appendChild(btn);
+    }
+
+    if (chows.length > 0) {
+      // ALWAYS show actual tile-preview chips for Chow (even when there is only 1 option!)
+      const grp = document.createElement('div');
+      grp.className = 'chow-choice-group';
+      const lbl = document.createElement('span');
+      lbl.style.cssText = 'font-size:11.5px;font-weight:800;color:#1d6952;padding:0 4px;';
+      lbl.textContent = 'Chow:';
+      grp.appendChild(lbl);
+      chows.forEach((c) => {
+        const ob = document.createElement('button');
+        ob.className = 'chow-option-btn';
+        ob.title = `Chow ${c.ranks.join('-')}`;
+        let marked = false;
+        c.codes.forEach(code => {
+          const cv = document.createElement('canvas');
+          cv.width = 52; cv.height = 72;
+          if (!marked && code === tile.code) { cv.className = 'claimed'; marked = true; }
+          drawMiniTileCanvas(cv, code);
+          ob.appendChild(cv);
+        });
+        ob.onclick = () => {
+          hideActionBar();
+          state.phase = 'play';
+          executeClaim(0, 'chow', tile, discarder, c.pair);
+        };
+        grp.appendChild(ob);
+      });
+      bar.appendChild(grp);
+    }
+
+    const skip = document.createElement('button');
+    skip.className = 'act-btn act-skip';
+    skip.textContent = 'Skip';
+    skip.onclick = proceedWithoutPlayer;
+    bar.appendChild(skip);
+    bar.classList.add('show');
+    // Sync authoritative active turn indicator during claim prompts!
+    state.activeSeat = 0;
+    updateRemainingWallUI();
+    net.broadcastSync(null, null, `Waiting for ${seatDisplayName(0)}...`);
+    showToast(`${seatDisplayName(discarder)} discarded ${tileLabel(tile.code)}!`, 0);
+  }
+
+  async function executeClaim(seat, type, claimedTile, discarder, handPairs) {
+    // Remove tile from discarder's pond
+    const di = state.discards[discarder].indexOf(claimedTile);
+    if (di >= 0) state.discards[discarder].splice(di, 1);
+    state.lastDiscardTile = null;
+
+    // Remove matching tiles from claiming seat's hand
+    for (const ht of handPairs) {
+      const hi = state.hands[seat].indexOf(ht);
+      if (hi >= 0) state.hands[seat].splice(hi, 1);
+      ht.zone = 'meld';
+      ht.seat = seat;
+    }
+    claimedTile.zone = 'meld';
+    claimedTile.seat = seat;
+
+    const meldTiles = [...handPairs, claimedTile];
+    if (type === 'chow') meldTiles.sort((a, b) => a.rank - b.rank);
+    state.melds[seat].push({ type, tiles: meldTiles });
+    state.activeSeat = seat;
+    sfx.playMeld();
+    const bText = type === 'chow' ? 'Chow!' : type === 'pong' ? 'Pong!' : 'Kong!';
+    showBubble(seat, bText, type === 'kong', 1250);
+    const actorName = logActorName(seat);
+    if (type === 'chow') addLogEntry(`${actorName} chowed ${meldTiles.map(t => t.rank).join('-')} ${SUIT_NAMES[meldTiles[0].suit]}`, 'meld', true);
+    else if (type === 'pong') addLogEntry(`${actorName} ponged ${tileShortName(claimedTile.code)}`, 'meld', true);
+    else addLogEntry(`${actorName} konged ${tileShortName(claimedTile.code)}`, 'meld', true);
+
+    computeSeatLayouts(false);
+    updateRemainingWallUI();
+    net.broadcastSync('meld', { seat, text: bText, gold: type === 'kong' }, null);
+    await sleep(320);
+
+    if (type === 'kong') {
+      // Draw replacement tile from tail wall after exposed Kong!
+      let rep = drawFromTail();
+      if (!rep) { endRoundDraw(); return; }
+      rep.zone = 'hand';
+      rep.seat = seat;
+      rep = await replaceBonusesForDraw(seat, rep);
+      if (!rep) { endRoundDraw(); return; }
+      state.hands[seat].push(rep);
+      if (seat === 0) state.justDrawnTile = rep;
+      computeSeatLayouts(false);
+      launchArc(rep, rep.targetPos, rep.targetRot, rep.targetScale, 0.30, 1.8);
+      await sleep(260);
+      await handleSeatTurnStart(seat, false);
+    } else if (seat === 0) {
+      sortHand(state.hands[0]);
+      computeSeatLayouts(false);
+      state.awaitingPlayerDiscard = true;
+      showToast('Pick a tile from your hand to discard!', 0);
+      net.broadcastSync(null, null, `${seatDisplayName(0)}'s turn to discard`);
+    } else if (net.isRemoteHuman(seat)) {
+      showToast(`Waiting for ${net.seats[seat].name} to discard...`, 0);
+      const discResp = await net.awaitRemoteAction(seat, null, true);
+      if (state.phase !== 'play') return;
+      if (discResp && discResp.kind === 'discard') {
+        const tile = state.hands[seat].find(t => t.id === discResp.tileId && t.code !== state.jinCode);
+        if (tile) { await executeDiscard(seat, tile); return; }
+      }
+      const fallback = chooseBestDiscard(state.hands[seat], state.jinCode, getVisibleTileCounts(), state.botDifficulty, state.melds[seat], getDangerContext(seat));
+      if (fallback) await executeDiscard(seat, fallback);
+    } else {
+      const cfg = BOT_LEVELS[state.botDifficulty] || BOT_LEVELS.casual;
+      await sleep(cfg.thinkMin + Math.random() * 140);
+      const chosen = chooseBestDiscard(
+        state.hands[seat],
+        state.jinCode,
+        getVisibleTileCounts(),
+        state.botDifficulty,
+        state.melds[seat],
+        getDangerContext(seat)
+      );
+      if (chosen) await executeDiscard(seat, chosen);
+    }
+  }
+
+  // =========================================================================
+  // 11. WIN / DRAW SCORING & CELEBRATION
+  // =========================================================================
+
+  async function declareWin(winner, winRes, claimedTile, discarder) {
+    state.phase = 'result';
+    state.awaitingPlayerDiscard = false;
+    state.activeSeat = winner;
+    hideActionBar();
+    document.getElementById('tenpai-bar').classList.remove('show');
+    showToast('', 1);
+
+    const winHand = claimedTile ? state.hands[winner].concat([claimedTile]) : [...state.hands[winner]];
+    sortHand(winHand);
+
+    // Flip all hands flat & face up on the 3D table for the grand reveal!
+    computeSeatLayouts(true);
+    sfx.playWin();
+    addLogEntry(`🏆 ${logActorName(winner)} won — ${winRes.title}!`, 'win', true);
+    fx.burst(winner === 0 ? 90 : 45, 'win', window.innerWidth * 0.5, window.innerHeight * 0.36);
+    fx.burst(36, 'gold', window.innerWidth * 0.5, window.innerHeight * 0.36);
+    showBubble(winner, `${winRes.titleCN}! ✨`, true, 3000);
+
+    // Compute authentic Fujian additive base × multiplier scoring
+    const bonusPts = state.bonuses[winner].reduce((a, t) => a + bonusPointsForTile(t.suit), 0);
+    const jinCount = winHand.filter(t => t.code === state.jinCode).length;
+    const exposedKongs = state.melds[winner].filter(m => m.type === 'kong').length;
+    const concealedKongs = state.melds[winner].filter(m => m.type === 'ckong').length;
+    const dealerBonus = winner === state.dealerSeat ? 5 : 0;
+
+    const baseTotal = 10 + bonusPts + jinCount * 3 + exposedKongs * 4 + concealedKongs * 6 + dealerBonus;
+    const finalPer = baseTotal * winRes.mult;
+
+    // Payout transfers
+    const deltas = [0, 0, 0, 0];
+    if (discarder === -1) {
+      // Self-Draw: all 3 opponents pay!
+      for (let s = 0; s < 4; s++) {
+        if (s === winner) continue;
+        deltas[s] -= finalPer;
+        deltas[winner] += finalPer;
+      }
+    } else {
+      // Win on Discard: discarder pays 2× baseTotal × mult (friendly Fuzhou table payout!)
+      const pay = finalPer * 2;
+      deltas[discarder] -= pay;
+      deltas[winner] += pay;
+    }
+    for (let s = 0; s < 4; s++) state.scores[s] += deltas[s];
+
+    // Rotate dealer if dealer didn't win (Fuzhou连庄 keeps dealer on win!)
+    if (winner !== state.dealerSeat) {
+      state.dealerSeat = (state.dealerSeat + 1) % 4;
+    }
+    state.round++;
+    updateRemainingWallUI();
+
+    const scObj = {
+      bonusPts, jinCount, exposedKongs, concealedKongs, dealerBonus, baseTotal, finalPer, deltas, discarder,
+    };
+
+    if (net.role === 'host') {
+      net.broadcast({
+        type: 'result',
+        winner,
+        winRes,
+        winHand: winHand.map(net.packTile),
+        meldsWinner: state.melds[winner].map(m => ({ type: m.type, tiles: m.tiles.map(net.packTile) })),
+        bonusesCount: state.bonuses[winner].length,
+        sc: scObj,
+        scores: [...state.scores],
+        round: state.round,
+        dealerSeat: state.dealerSeat,
+        jinCode: state.jinCode,
+        revealHands: state.hands.map(h => h.map(net.packTile)),
+      });
+    }
+
+    await sleep(700);
+    showResultModal(winner, winRes, winHand, scObj);
+  }
+
+  function endRoundDraw() {
+    state.phase = 'result';
+    state.awaitingPlayerDiscard = false;
+    hideActionBar();
+    document.getElementById('tenpai-bar').classList.remove('show');
+    computeSeatLayouts(true);
+    state.dealerSeat = (state.dealerSeat + 1) % 4;
+    state.round++;
+    addLogEntry('Wall exhausted — Friendly Draw (流局)', 'draw', true);
+    updateRemainingWallUI();
+
+    if (net.role === 'host') {
+      net.broadcast({
+        type: 'draw_round',
+        scores: [...state.scores],
+        round: state.round,
+        dealerSeat: state.dealerSeat,
+        revealHands: state.hands.map(h => h.map(net.packTile)),
+      });
+    }
+
+    showDrawModal();
+  }
+
+  function showDrawModal() {
+    document.getElementById('result-badge').textContent = 'Wall Exhausted';
+    document.getElementById('result-title').textContent = 'Friendly Draw (流局)';
+    document.getElementById('result-subtitle').textContent = 'No winner this round — ready to shuffle the table again!';
+    document.getElementById('result-hand').innerHTML = '<div style="font-size:13px;font-weight:700;color:#6e374e;">All hands revealed on the table behind this card!</div>';
+    document.getElementById('result-scores').innerHTML = '<div class="score-row"><span>Point changes</span><b>0</b></div>';
+    renderStandings([0, 0, 0, 0]);
+    document.getElementById('result-overlay').classList.add('show');
+  }
+
+  function showResultModal(winner, winRes, winHand, sc, customWinnerMelds = null, customBonusCount = null) {
+    const vWinner = toVisualSeat(winner);
+    const vDiscarder = sc.discarder === -1 ? -1 : toVisualSeat(sc.discarder);
+    document.getElementById('result-badge').textContent = `${winRes.titleCN} · ×${winRes.mult}`;
+    document.getElementById('result-title').textContent = vWinner === 0 ? 'You Won! 🎉' : `${seatDisplayName(vWinner)} Won!`;
+    document.getElementById('result-subtitle').textContent =
+      vDiscarder === -1
+        ? `${winRes.title} · Self-Draw (all players pay!)`
+        : `${winRes.title} · From ${seatDisplayName(vDiscarder)}'s discard`;
+
+    const handEl = document.getElementById('result-hand');
+    handEl.innerHTML = '';
+    const appendTile = (t) => {
+      const box = document.createElement('div');
+      box.className = 'res-tile' + (t.code === state.jinCode ? ' jin' : '');
+      const cv = document.createElement('canvas');
+      cv.width = 64; cv.height = 88;
+      drawMiniTileCanvas(cv, t.code);
+      box.appendChild(cv);
+      handEl.appendChild(box);
+    };
+    winHand.forEach(appendTile);
+    const meldsList = customWinnerMelds || state.melds[vWinner];
+    for (const m of meldsList) {
+      const gap = document.createElement('div');
+      gap.className = 'res-meld-gap';
+      handEl.appendChild(gap);
+      m.tiles.forEach(appendTile);
+    }
+
+    const bonusCnt = customBonusCount !== null ? customBonusCount : state.bonuses[vWinner].length;
+    const rows = [
+      ['Base Table Points', `+10`],
+      [`Bonus Tiles (${bonusCnt} Flowers/Honors)`, `+${sc.bonusPts}`],
+      [`Gold Wildcards Held (${sc.jinCount} × 3)`, `+${sc.jinCount * 3}`],
+    ];
+    if (sc.exposedKongs) rows.push([`Exposed Kongs (${sc.exposedKongs} × 4)`, `+${sc.exposedKongs * 4}`]);
+    if (sc.concealedKongs) rows.push([`Concealed Kongs (${sc.concealedKongs} × 6)`, `+${sc.concealedKongs * 6}`]);
+    if (sc.dealerBonus) rows.push(['Dealer Bonus', `+${sc.dealerBonus}`]);
+    rows.push(['Subtotal', `${sc.baseTotal}`]);
+    rows.push([`Multiplier: ${winRes.titleCN} ${winRes.tags.length ? '(' + winRes.tags.join(', ') + ')' : ''}`, `×${winRes.mult}`]);
+
+    const scoresEl = document.getElementById('result-scores');
+    scoresEl.innerHTML = rows.map(([k, v]) => `<div class="score-row"><span>${k}</span><b>${v}</b></div>`).join('')
+      + `<div class="score-row total"><span>Total Won</span><span>+${sc.deltas[winner]} pts</span></div>`;
+
+    renderStandings(sc.deltas.map((_, v) => sc.deltas[(v + net.mySeat) % 4]));
+    document.getElementById('result-overlay').classList.add('show');
+  }
+
+  function renderStandings(deltas) {
+    const el = document.getElementById('result-standings');
+    el.innerHTML = [0, 1, 2, 3].map((v) => {
+      const d = deltas[v];
+      const cls = d > 0 ? 'delta-pos' : d < 0 ? 'delta-neg' : '';
+      const txt = d > 0 ? `+${d}` : String(d);
+      return `<div class="standing-pill"><div>${escapeHtml(seatDisplayName(v))}</div><div style="font-size:13px;font-weight:900;">${state.scores[v]}</div><div class="${cls}">${txt}</div></div>`;
+    }).join('');
+  }
+
+  // =========================================================================
+  // 12. 3D RAYCAST PICKING, DRAGGING, REORDERING, TOSSING & CAMERA ORBIT
+  // =========================================================================
+
+  function pickPlayerTile(clientX, clientY) {
+    const ray = renderer.screenRay(clientX, clientY);
+    let best = null, bestT = Infinity;
+
+    for (const t of state.hands[0]) {
+      if (!t.visible) continue;
+      // Fast local-space OBB test (only player tiles rotate slightly around X!)
+      const rx = -t.rot[0]; // inverse X rotation
+      const cr = Math.cos(rx), sr = Math.sin(rx);
+      const ox = ray.origin[0] - t.pos[0];
+      const oy = ray.origin[1] - t.pos[1];
+      const oz = ray.origin[2] - t.pos[2];
+      const lo = [ox, oy * cr - oz * sr, oy * sr + oz * cr];
+      const ld = [ray.dir[0], ray.dir[1] * cr - ray.dir[2] * sr, ray.dir[1] * sr + ray.dir[2] * cr];
+
+      const hx = 0.45 * t.scale;
+      const hy = 0.62 * t.scale;
+      const hz = 0.34 * t.scale;
+      let tmin = -Infinity, tmax = Infinity;
+      const axes = [[lo[0], ld[0], hx], [lo[1], ld[1], hy], [lo[2], ld[2], hz]];
+      let hit = true;
+      for (const [o, d, h] of axes) {
+        if (Math.abs(d) < 1e-6) {
+          if (o < -h || o > h) { hit = false; break; }
+        } else {
+          let t1 = (-h - o) / d, t2 = (h - o) / d;
+          if (t1 > t2) [t1, t2] = [t2, t1];
+          tmin = Math.max(tmin, t1);
+          tmax = Math.min(tmax, t2);
+          if (tmin > tmax) { hit = false; break; }
+        }
+      }
+      if (hit && tmin > 0 && tmin < bestT) {
+        bestT = tmin;
+        best = t;
+      }
+    }
+    return best;
+  }
+
+  let pointerDown = false;
+  let pointerMode = 'none'; // 'tile' | 'orbit'
+  let startX = 0, startY = 0, prevX = 0, prevY = 0;
+  let downTile = null;
+  let lastClickTime = 0, lastClickTile = null;
+
+  glCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  glCanvas.addEventListener('pointerdown', (e) => {
+    sfx.unlock();
+    pointerDown = true;
+    startX = prevX = e.clientX;
+    startY = prevY = e.clientY;
+    glCanvas.setPointerCapture(e.pointerId);
+
+    if (e.button === 2) {
+      pointerMode = 'orbit';
+      glCanvas.classList.add('orbiting');
+      return;
+    }
+
+    const hit = (state.phase === 'play' || state.phase === 'awaitAction')
+      ? pickPlayerTile(e.clientX, e.clientY) : null;
+
+    if (hit) {
+      pointerMode = 'tile';
+      downTile = hit;
+      sfx.playPick();
+    } else {
+      pointerMode = 'orbit';
+      downTile = null;
+      glCanvas.classList.add('orbiting');
+    }
+  });
+
+  glCanvas.addEventListener('pointermove', (e) => {
+    const dx = e.clientX - prevX;
+    const dy = e.clientY - prevY;
+    prevX = e.clientX;
+    prevY = e.clientY;
+
+    if (pointerDown && pointerMode === 'orbit') {
+      // NO PEEKING: limit camera angle so you cannot orbit behind opponents' racks!
+      renderer.targetYaw = clamp(renderer.targetYaw - dx * 0.0045, -0.26, 0.26);
+      renderer.targetPitch = clamp(renderer.targetPitch + dy * 0.0055, 0.56, 1.32);
+      return;
+    }
+
+    if (pointerDown && pointerMode === 'tile' && downTile) {
+      const moved = Math.hypot(e.clientX - startX, e.clientY - startY);
+      if (moved > 8 && !state.draggingTile) {
+        state.draggingTile = downTile;
+        state.dragPrevPos = [...downTile.pos];
+        state.selectedTile = downTile;
+        downTile.isSelected = true;
+        downTile.arc = null;
+        glCanvas.classList.add('dragging-tile');
+        showTooltip(downTile);
+      }
+      if (state.draggingTile) {
+        const ray = renderer.screenRay(e.clientX, e.clientY);
+        const pt = renderer.rayPlaneY(ray, 2.25);
+        if (pt) {
+          const nx = clamp(pt[0], -9.2, 9.2);
+          const nz = clamp(pt[2], 0.2, 10.6);
+          if (state.dragTargetPos) {
+            state.dragSpeed = Math.hypot(nx - state.dragTargetPos[0], nz - state.dragTargetPos[2]);
+          }
+          state.dragTargetPos = [nx, pt[1], nz];
+          const isDiscardZone = pt[2] < 6.95;
+          if (isDiscardZone && state.awaitingPlayerDiscard) {
+            state.dragDiscardHighlight = 1.0;
+            state.dragDiscardBlocked = (state.draggingTile.code === state.jinCode);
+            state.dragInsertIdx = -1;
+          } else {
+            state.dragDiscardHighlight = 0;
+            state.dragDiscardBlocked = false;
+            // Exact shared hand metrics -> matches computeSeatLayouts() 1:1 with zero flicker!
+            const { pHand, pStep } = getPlayerHandMetrics();
+            const leftEdge = -(pHand.length * pStep) * 0.5;
+            const newIdx = clamp(Math.floor((pt[0] - leftEdge) / pStep), 0, pHand.length - 1);
+            if (newIdx !== state.dragInsertIdx && state.dragInsertIdx >= 0) {
+              sfx.playSlideTick(sfx.panFromX(nx));
+            }
+            state.dragInsertIdx = newIdx;
+          }
+          computeSeatLayouts(false);
+        }
+      }
+      return;
+    }
+
+    // Idle hover raycast over player tiles
+    const hov = (state.phase === 'play' || state.phase === 'awaitAction')
+      ? pickPlayerTile(e.clientX, e.clientY) : null;
+    if (hov !== state.hoveredTile) {
+      if (state.hoveredTile) state.hoveredTile.isHovered = false;
+      state.hoveredTile = hov;
+      if (hov) hov.isHovered = true;
+      glCanvas.classList.toggle('hover-tile', !!hov);
+      showTooltip(hov || state.selectedTile);
+      computeSeatLayouts(false);
+    }
+  });
+
+  glCanvas.addEventListener('pointerup', (e) => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    glCanvas.classList.remove('orbiting', 'dragging-tile');
+
+    if (pointerMode === 'tile' && downTile) {
+      const moved = Math.hypot(e.clientX - startX, e.clientY - startY);
+      const t = downTile;
+      downTile = null;
+
+      if (state.draggingTile) {
+        const dropZ = state.dragTargetPos ? state.dragTargetPos[2] : 9.0;
+        const insertIdx = state.dragInsertIdx;
+        state.draggingTile = null;
+        state.dragTargetPos = null;
+        state.dragDiscardHighlight = 0;
+        state.dragDiscardBlocked = false;
+        state.dragInsertIdx = -1;
+
+        if (dropZ < 6.95 && state.awaitingPlayerDiscard) {
+          // Dropped forward onto the pink felt -> velocity-mapped ballistic DISCARD!
+          const tossInt = clamp(0.82 + (state.dragSpeed || 0) * 0.48, 0.78, 1.42);
+          state.dragSpeed = 0;
+          t.isSelected = false;
+          state.selectedTile = null;
+          executeDiscard(0, t, tossInt);
+        } else if (insertIdx >= 0) {
+          // Reorder cleanly inside player's hand with neighbor wobble + stereo clack!
+          const curIdx = state.hands[0].indexOf(t);
+          if (curIdx >= 0 && insertIdx !== curIdx) {
+            state.hands[0].splice(curIdx, 1);
+            state.hands[0].splice(insertIdx, 0, t);
+            state.justDrawnTile = null;
+            if (net.role === 'guest') net.guestMyHandIds = state.hands[0].map(x => x.id);
+            sfx.playClack(1.22, 0.42, sfx.panFromX(t.pos[0]), 0.78);
+            kickRackWobble(state.hands[0], insertIdx, 1.0);
+          }
+          state.dragSpeed = 0;
+          t.isSelected = false;
+          state.selectedTile = null;
+          computeSeatLayouts(false);
+          launchArc(t, t.targetPos, t.targetRot, t.targetScale, 0.16, 0.55);
+        } else {
+          state.dragSpeed = 0;
+          computeSeatLayouts(false);
+          launchArc(t, t.targetPos, t.targetRot, t.targetScale, 0.16, 0.45);
+        }
+      } else if (moved <= 8) {
+        // Click / Double-click handling!
+        const now = performance.now();
+        const isSecondClick = (t === state.selectedTile) || (t === lastClickTile && now - lastClickTime < 380);
+        lastClickTime = now;
+        lastClickTile = t;
+
+        if (isSecondClick && state.awaitingPlayerDiscard) {
+          executeDiscard(0, t);
+        } else {
+          if (state.selectedTile && state.selectedTile !== t) state.selectedTile.isSelected = false;
+          state.selectedTile = t;
+          t.isSelected = true;
+          showTooltip(t);
+          computeSeatLayouts(false);
+        }
+      }
+    }
+    pointerMode = 'none';
+  });
+
+  glCanvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    renderer.targetDist = clamp(renderer.targetDist + e.deltaY * 0.018, 14.5, 30.0);
+  }, { passive: false });
+
+  glCanvas.addEventListener('pointercancel', () => {
+    pointerDown = false;
+    pointerMode = 'none';
+    downTile = null;
+    state.draggingTile = null;
+    state.dragTargetPos = null;
+    state.dragDiscardHighlight = 0;
+    state.dragDiscardBlocked = false;
+    state.dragInsertIdx = -1;
+    glCanvas.classList.remove('orbiting', 'dragging-tile');
+    computeSeatLayouts(false);
+  });
+
+  // =========================================================================
+  // 13. HUD BUTTONS & KEYBOARD SHORTCUTS
+  // =========================================================================
+
+  document.getElementById('btn-start').addEventListener('click', () => startAutomaticRound(true));
+  document.getElementById('btn-shuffle').addEventListener('click', () => startAutomaticRound(false));
+  document.getElementById('btn-next-round').addEventListener('click', () => startAutomaticRound(false));
+
+  document.getElementById('btn-rules').addEventListener('click', () => {
+    document.getElementById('rules-overlay').classList.add('show');
+  });
+  document.getElementById('btn-welcome-rules').addEventListener('click', () => {
+    document.getElementById('rules-overlay').classList.add('show');
+  });
+  document.getElementById('btn-close-rules').addEventListener('click', () => {
+    document.getElementById('rules-overlay').classList.remove('show');
+  });
+  document.getElementById('btn-rules-ok').addEventListener('click', () => {
+    document.getElementById('rules-overlay').classList.remove('show');
+  });
+
+  document.getElementById('btn-sort').addEventListener('click', () => {
+    if (state.hands[0].length === 0) return;
+    sortHand(state.hands[0]);
+    if (net.role === 'guest') net.guestMyHandIds = state.hands[0].map(x => x.id);
+    // Charming left-to-right stereo porcelain cascade!
+    state.hands[0].forEach((tile, i) => {
+      tile.wobbleVel += 2.2;
+      if (i % 4 === 0) {
+        setTimeout(() => sfx.playClack(1.12 + i * 0.025, 0.24, -0.55 + (i / 16) * 1.1, 0.58), i * 18);
+      }
+    });
+    computeSeatLayouts(false);
+    showToast('Hand sorted! Gold wildcards on the left.', 1400);
+  });
+
+  document.getElementById('btn-cam').addEventListener('click', () => {
+    if (state.camPreset === 'cozy') {
+      state.camPreset = 'top';
+      renderer.targetYaw = 0;
+      renderer.targetPitch = 1.24;
+      renderer.targetDist = 22.8;
+      renderer.targetCenter = [0, 0, 0.55];
+      showToast('Overhead table view', 1200);
+    } else {
+      state.camPreset = 'cozy';
+      renderer.targetYaw = 0;
+      renderer.targetPitch = 0.78;
+      renderer.targetDist = 23.6;
+      renderer.targetCenter = [0, 0, 1.05];
+      showToast('Cozy 3D table view', 1200);
+    }
+  });
+
+  document.getElementById('btn-zoom-in').addEventListener('click', () => {
+    renderer.targetDist = clamp(renderer.targetDist - 2.4, 14.5, 30.0);
+  });
+  document.getElementById('btn-zoom-out').addEventListener('click', () => {
+    renderer.targetDist = clamp(renderer.targetDist + 2.4, 14.5, 30.0);
+  });
+
+  document.getElementById('btn-labels').addEventListener('click', (e) => {
+    showCornerLabels = !showCornerLabels;
+    e.currentTarget.classList.toggle('active', showCornerLabels);
+    renderer.refreshAtlasTexture();
+    if (state.jinCode >= 0) drawMiniTileCanvas(document.getElementById('jin-canvas'), state.jinCode);
+    updateTenpaiUI();
+    showToast(showCornerLabels ? 'Corner numbers ON (easy reading)' : 'Classic tile faces', 1300);
+  });
+
+  document.getElementById('btn-audio').addEventListener('click', (e) => {
+    sfx.muted = !sfx.muted;
+    e.currentTarget.textContent = sfx.muted ? '🔇 Muted' : '🔊 SFX';
+    if (sfx.muted) sfx.stopShuffleMachine();
+  });
+
+  function setBotDifficulty(level, silent = false) {
+    if (!BOT_LEVELS[level]) return;
+    state.botDifficulty = level;
+    const cfg = BOT_LEVELS[level];
+    const topBtn = document.getElementById('btn-diff');
+    if (topBtn) topBtn.textContent = `${cfg.icon} ${cfg.label}`;
+    const descEl = document.getElementById('diff-desc');
+    if (descEl) descEl.textContent = cfg.desc;
+    document.querySelectorAll('#diff-picker .diff-chip').forEach((el) => {
+      el.classList.toggle('active', el.dataset.diff === level);
+    });
+    if (!silent) {
+      showToast(`Bots set to ${cfg.icon} ${cfg.label} — ${cfg.desc}`, 2000);
+    }
+    if (net.role === 'host') {
+      net.broadcastLobby();
+    }
+  }
+
+  document.querySelectorAll('#diff-picker .diff-chip').forEach((el) => {
+    el.addEventListener('click', () => setBotDifficulty(el.dataset.diff));
+  });
+
+  document.getElementById('btn-diff').addEventListener('click', () => {
+    const idx = BOT_ORDER.indexOf(state.botDifficulty);
+    setBotDifficulty(BOT_ORDER[(idx + 1) % BOT_ORDER.length]);
+  });
+
+  document.getElementById('btn-hint').addEventListener('click', () => {
+    if (!state.awaitingPlayerDiscard || state.hands[0].length === 0) {
+      showToast('Hints suggest a tile to discard on your turn!', 1800);
+      return;
+    }
+    if (state.hintedTile) state.hintedTile.isHinted = false;
+    const suggestion = chooseBestDiscard(
+      state.hands[0],
+      state.jinCode,
+      getVisibleTileCounts(),
+      'grandma',
+      state.melds[0],
+      getDangerContext(0)
+    );
+    if (suggestion) {
+      state.hintedTile = suggestion;
+      suggestion.isHinted = true;
+      sfx.playChime([659.25, 880], 0.05, 0.06);
+      showToast(`👵 Grandma suggests discarding ${tileLabel(suggestion.code)} (green glow)`, 2800);
+      computeSeatLayouts(false);
+    }
+  });
+
+  // =========================================================================
+  // 13B. COMPACT CHAT + LIVE ACTION LOG (Synced Across P2P Multiplayer!)
+  // =========================================================================
+
+  const feedEntries = [];
+  let chatFilter = 'all';
+  let chatUnread = 0;
+
+  function renderChatFeed() {
+    const el = document.getElementById('chat-feed');
+    if (!el) return;
+    const items = feedEntries.filter(e => chatFilter === 'all' || e.kind === chatFilter);
+    el.innerHTML = items.slice(-80).map((e) => {
+      if (e.kind === 'chat') {
+        return `<div class="chat-item msg"><b>${escapeHtml(e.avatar || '')} ${escapeHtml(e.sender)}:</b> ${escapeHtml(e.text)}</div>`;
+      }
+      return `<div class="chat-item log"><span class="tag">${escapeHtml(e.tag || 'play')}</span>${escapeHtml(e.text)}</div>`;
+    }).join('');
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function logActorName(realSeat) {
+    if (net.role === 'solo' && realSeat === 0) return 'You';
+    return (net.seats[realSeat] && net.seats[realSeat].name) || PLAYER_NAMES[realSeat];
+  }
+
+  function addLogEntry(text, tag = 'play', broadcast = false) {
+    feedEntries.push({ kind: 'log', tag, text, ts: Date.now() });
+    if (feedEntries.length > 160) feedEntries.shift();
+    renderChatFeed();
+    if (broadcast && net.role === 'host') {
+      net.broadcast({ type: 'log_entry', text, tag });
+    }
+  }
+
+  function addChatMessage(sender, avatar, text) {
+    feedEntries.push({ kind: 'chat', sender, avatar, text, ts: Date.now() });
+    if (feedEntries.length > 160) feedEntries.shift();
+    const panel = document.getElementById('chat-panel');
+    if (panel && !panel.classList.contains('show')) {
+      chatUnread++;
+      document.getElementById('chat-unread').classList.add('show');
+    }
+    renderChatFeed();
+  }
+
+  function toggleChatPanel(forceOpen) {
+    const panel = document.getElementById('chat-panel');
+    const open = forceOpen !== undefined ? forceOpen : !panel.classList.contains('show');
+    panel.classList.toggle('show', open);
+    if (open) {
+      chatUnread = 0;
+      document.getElementById('chat-unread').classList.remove('show');
+      renderChatFeed();
+    }
+  }
+
+  document.getElementById('btn-chat').addEventListener('click', () => toggleChatPanel());
+  document.getElementById('btn-close-chat').addEventListener('click', () => toggleChatPanel(false));
+  document.querySelectorAll('.chat-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      chatFilter = btn.dataset.ctab;
+      document.querySelectorAll('.chat-tab').forEach(b => b.classList.toggle('active', b === btn));
+      renderChatFeed();
+    });
+  });
+
+  document.getElementById('chat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const inp = document.getElementById('chat-input');
+    const txt = (inp.value || '').trim().slice(0, 160);
+    if (!txt) return;
+    inp.value = '';
+    const myInfo = net.seats[net.mySeat] || { name: 'You', avatar: '🎀' };
+    if (net.role === 'guest') {
+      net.sendToHost({ type: 'chat', text: txt });
+    } else {
+      addChatMessage(net.role === 'solo' ? 'You' : myInfo.name, myInfo.avatar, txt);
+      if (net.role === 'host') {
+        net.broadcast({ type: 'chat_msg', sender: myInfo.name, avatar: myInfo.avatar, text: txt });
+      }
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return; // Don't steal keys while typing in chat/name!
+    if (e.key === 's' || e.key === 'S') {
+      document.getElementById('btn-sort').click();
+    } else if (e.key === 'r' || e.key === 'R') {
+      state.camPreset = 'cozy';
+      renderer.targetYaw = 0; renderer.targetPitch = 0.78; renderer.targetDist = 23.6; renderer.targetCenter = [0, 0, 1.05];
+    } else if (e.key === 'h' || e.key === 'H') {
+      document.getElementById('btn-hint').click();
+    } else if (e.key === '+' || e.key === '=') {
+      renderer.targetDist = clamp(renderer.targetDist - 2.0, 14.5, 30.0);
+    } else if (e.key === '-' || e.key === '_') {
+      renderer.targetDist = clamp(renderer.targetDist + 2.0, 14.5, 30.0);
+    }
+  });
+
+  // =========================================================================
+  // 14. P2P MULTIPLAYER (PeerJS WebRTC Host-Authoritative, Zero Server!)
+  // =========================================================================
+
+  const net = {
+    role: 'solo', // 'solo' | 'host' | 'guest'
+    mySeat: 0,
+    roomCode: '',
+    peer: null,
+    hostConn: null,
+    peerConns: new Map(), // peerId -> conn
+    pendingResolvers: new Map(), // realSeat -> resolveFn
+    seats: [
+      { isHuman: true, name: 'Host', avatar: '🎀', peerId: 'HOST' },
+      { isHuman: false, name: 'Momo', avatar: '🍑', peerId: null },
+      { isHuman: false, name: 'Lulu', avatar: '🌸', peerId: null },
+      { isHuman: false, name: 'Boba', avatar: '🧋', peerId: null },
+    ],
+    guestWallLeft: 144,
+    guestMyHandIds: [],
+
+    packTile(t) {
+      return { id: t.id, suit: t.suit, rank: t.rank, code: t.code };
+    },
+
+    isRemoteHuman(realSeat) {
+      return this.role === 'host' && realSeat > 0 && this.seats[realSeat] && this.seats[realSeat].isHuman;
+    },
+
+    getPublicSeats() {
+      return this.seats.map(s => ({ isHuman: s.isHuman, name: s.name, avatar: s.avatar }));
+    },
+
+    broadcast(msg) {
+      if (this.role !== 'host') return;
+      for (const conn of this.peerConns.values()) {
+        if (conn.open) {
+          try { conn.send(msg); } catch (_) {}
+        }
+      }
+    },
+
+    sendToHost(msg) {
+      if (this.hostConn && this.hostConn.open) {
+        try { this.hostConn.send(msg); } catch (_) {}
+      }
+    },
+
+    broadcastLobby() {
+      this.broadcast({
+        type: 'lobby',
+        code: this.roomCode,
+        seats: this.getPublicSeats(),
+        botDifficulty: state.botDifficulty,
+      });
+      renderLobbySeats();
+    },
+
+    buildSyncForSeat(forSeat, sfxEvent, bubbleEvent, toastMsg, promptObj, isAwaitingDiscard, revealHands) {
+      return {
+        type: 'sync',
+        phase: state.phase,
+        round: state.round,
+        dealerSeat: state.dealerSeat,
+        activeSeat: state.activeSeat,
+        jinCode: state.jinCode,
+        jinIndicator: state.jinIndicator ? this.packTile(state.jinIndicator) : null,
+        wallRemaining: Math.max(0, state.tailIdx - state.drawIdx + 1 - RESERVE_TILES),
+        scores: [...state.scores],
+        seats: this.getPublicSeats(),
+        mySeat: forSeat,
+        // STRICT PRIVACY: only send this seat's real hand tiles unless revealHands is true!
+        myHand: state.hands[forSeat].map(this.packTile),
+        handCounts: state.hands.map(h => h.length),
+        revealedHands: revealHands ? state.hands.map(h => h.map(this.packTile)) : null,
+        bonuses: state.bonuses.map(b => b.map(this.packTile)),
+        melds: state.melds.map((ms, rs) => ms.map(m => ({
+          type: m.type,
+          tiles: m.tiles.map(t => (m.type === 'ckong' && rs !== forSeat && !revealHands)
+            ? { id: t.id, hidden: true }
+            : this.packTile(t)),
+        }))),
+        discards: state.discards.map(d => d.map(this.packTile)),
+        lastDiscardId: state.lastDiscardTile ? state.lastDiscardTile.id : -1,
+        lastDiscardSeat: state.lastDiscardSeat,
+        justDrawnId: (forSeat === state.activeSeat && state.hands[forSeat].length > 0 && isAwaitingDiscard)
+          ? state.hands[forSeat][state.hands[forSeat].length - 1].id : -1,
+        awaitingDiscard: Boolean(isAwaitingDiscard),
+        prompt: promptObj || null,
+        revealHands: Boolean(revealHands),
+        sfxEvent: sfxEvent || null,
+        bubble: bubbleEvent || null,
+        toast: toastMsg || null,
+      };
+    },
+
+    broadcastSync(sfxEvent = null, bubbleEvent = null, toastMsg = null, revealHands = false) {
+      if (this.role !== 'host') return;
+      for (let rs = 1; rs < 4; rs++) {
+        const sObj = this.seats[rs];
+        if (!sObj || !sObj.isHuman || !sObj.peerId) continue;
+        const conn = this.peerConns.get(sObj.peerId);
+        if (!conn || !conn.open) continue;
+        try {
+          conn.send(this.buildSyncForSeat(rs, sfxEvent, bubbleEvent, toastMsg, null, false, revealHands));
+        } catch (_) {}
+      }
+    },
+
+    awaitRemoteAction(realSeat, promptObj, isAwaitingDiscard) {
+      return new Promise((resolve) => {
+        const sObj = this.seats[realSeat];
+        if (!sObj || !sObj.isHuman || !sObj.peerId) {
+          resolve({ kind: 'skip' });
+          return;
+        }
+        const conn = this.peerConns.get(sObj.peerId);
+        if (!conn || !conn.open) {
+          resolve({ kind: 'skip' });
+          return;
+        }
+        this.pendingResolvers.set(realSeat, resolve);
+        try {
+          conn.send(this.buildSyncForSeat(realSeat, null, null, null, promptObj, isAwaitingDiscard, false));
+        } catch (_) {
+          this.pendingResolvers.delete(realSeat);
+          resolve({ kind: 'skip' });
+        }
+      });
+    },
+
+    handleRemoteDisconnected(peerId) {
+      this.peerConns.delete(peerId);
+      for (let rs = 1; rs < 4; rs++) {
+        if (this.seats[rs].peerId === peerId) {
+          const oldName = this.seats[rs].name;
+          this.seats[rs] = { isHuman: false, name: PLAYER_NAMES[rs], avatar: DEFAULT_AVATARS[rs], peerId: null };
+          showToast(`${oldName} disconnected — bot took over!`, 2500);
+          const res = this.pendingResolvers.get(rs);
+          if (res) {
+            this.pendingResolvers.delete(rs);
+            res({ kind: 'skip' });
+          }
+          this.broadcastLobby();
+          updateRemainingWallUI();
+          break;
+        }
+      }
+    },
+
+    resetToSolo() {
+      if (this.peer) {
+        try { this.peer.destroy(); } catch (_) {}
+      }
+      this.peer = null;
+      this.hostConn = null;
+      this.peerConns.clear();
+      this.pendingResolvers.clear();
+      this.role = 'solo';
+      this.mySeat = 0;
+      this.roomCode = '';
+      this.seats = [
+        { isHuman: true, name: 'You', avatar: '🎀', peerId: 'HOST' },
+        { isHuman: false, name: 'Momo', avatar: '🍑', peerId: null },
+        { isHuman: false, name: 'Lulu', avatar: '🌸', peerId: null },
+        { isHuman: false, name: 'Boba', avatar: '🧋', peerId: null },
+      ];
+      document.getElementById('btn-room').textContent = '🌐 Friends';
+      document.getElementById('btn-room').classList.remove('active');
+      document.getElementById('btn-diff').style.display = '';
+      updateRemainingWallUI();
+    },
+  };
+
+  function normalizeRoomCode(raw) {
+    const digits = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const m = digits.match(/(\d{4})$/);
+    if (m) return { display: `PEONY-${m[1]}`, peerId: `peony-mj-${m[1]}` };
+    const clean = digits.replace(/^PEONY/, '').slice(0, 6);
+    if (!clean) return null;
+    return { display: `PEONY-${clean}`, peerId: `peony-mj-${clean}` };
+  }
+
+  let peerJsLoadPromise = null;
+  function loadPeerJS() {
+    if (window.Peer) return Promise.resolve(window.Peer);
+    if (peerJsLoadPromise) return peerJsLoadPromise;
+    peerJsLoadPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+      s.onload = () => window.Peer ? resolve(window.Peer) : reject(new Error('PeerJS did not initialize'));
+      s.onerror = () => {
+        peerJsLoadPromise = null;
+        reject(new Error('Could not load PeerJS (check internet connection). Solo vs Bots still works offline!'));
+      };
+      document.head.appendChild(s);
+    });
+    return peerJsLoadPromise;
+  }
+
+  function setMpStatus(msg, isErr = false) {
+    const el = document.getElementById('mp-status');
+    el.textContent = msg || '';
+    el.classList.toggle('err', isErr);
+  }
+
+  function renderLobbySeats() {
+    const box = document.getElementById('mp-seat-list');
+    box.innerHTML = net.seats.map((s, idx) => {
+      const tag = s.isHuman
+        ? (idx === 0 ? 'HOST' : 'PLAYER')
+        : `BOT · ${(BOT_LEVELS[state.botDifficulty] || BOT_LEVELS.casual).label}`;
+      return `<div class="seat-slot ${s.isHuman ? 'human' : ''}">
+        <div class="seat-slot-icon">${escapeHtml(s.avatar || DEFAULT_AVATARS[idx])}</div>
+        <div>
+          <div class="seat-slot-name">${escapeHtml(s.name)}</div>
+          <div class="seat-slot-tag">${tag}</div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  async function hostCreateRoom() {
+    const name = (document.getElementById('mp-name').value || 'Host').trim().slice(0, 14) || 'Host';
+    const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🎀';
+    setMpStatus('Loading PeerJS...');
+    try {
+      const PeerCtor = await loadPeerJS();
+      net.resetToSolo();
+      const pin = String(1000 + Math.floor(Math.random() * 9000));
+      const codeInfo = normalizeRoomCode(pin);
+      setMpStatus(`Opening room ${codeInfo.display}...`);
+      const peer = new PeerCtor(codeInfo.peerId);
+      net.peer = peer;
+
+      peer.on('open', () => {
+        net.role = 'host';
+        net.mySeat = 0;
+        net.roomCode = codeInfo.display;
+        net.seats[0] = { isHuman: true, name, avatar: av, peerId: 'HOST' };
+        document.getElementById('mp-room-code').textContent = codeInfo.display;
+        document.getElementById('mp-setup-view').style.display = 'none';
+        document.getElementById('mp-room-view').style.display = '';
+        document.getElementById('mp-host-controls').style.display = '';
+        document.getElementById('mp-guest-controls').style.display = 'none';
+        document.getElementById('btn-room').textContent = `🌐 ${codeInfo.display}`;
+        document.getElementById('btn-room').classList.add('active');
+        renderLobbySeats();
+        updateRemainingWallUI();
+        setMpStatus('Share the code or invite link — empty seats fill with bots!');
+      });
+
+      peer.on('connection', (conn) => {
+        conn.on('data', (msg) => onHostReceive(conn, msg));
+        conn.on('close', () => net.handleRemoteDisconnected(conn.peer));
+        conn.on('error', () => net.handleRemoteDisconnected(conn.peer));
+      });
+
+      peer.on('error', (err) => {
+        setMpStatus(`Room error: ${err.type || err.message}`, true);
+      });
+    } catch (err) {
+      setMpStatus(err.message, true);
+    }
+  }
+
+  function onHostReceive(conn, msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'hello') {
+      // Assign first open non-human seat (1..3)
+      const openSeat = [1, 2, 3].find(rs => !net.seats[rs].isHuman);
+      if (!openSeat) {
+        conn.send({ type: 'host_closed', reason: 'Room is full (4/4 players)!' });
+        setTimeout(() => conn.close(), 120);
+        return;
+      }
+      net.peerConns.set(conn.peer, conn);
+      net.seats[openSeat] = {
+        isHuman: true,
+        name: String(msg.name || PLAYER_NAMES[openSeat]).trim().slice(0, 14) || PLAYER_NAMES[openSeat],
+        avatar: String(msg.avatar || DEFAULT_AVATARS[openSeat]).slice(0, 4),
+        peerId: conn.peer,
+      };
+      conn.send({
+        type: 'seat_assigned',
+        seat: openSeat,
+        code: net.roomCode,
+        seats: net.getPublicSeats(),
+        botDifficulty: state.botDifficulty,
+      });
+      net.broadcastLobby();
+      updateRemainingWallUI();
+      showToast(`${net.seats[openSeat].avatar} ${net.seats[openSeat].name} joined the table!`, 2200);
+      return;
+    }
+
+    if (msg.type === 'action') {
+      const seat = [1, 2, 3].find(rs => net.seats[rs].peerId === conn.peer);
+      if (seat === undefined) return;
+      const res = net.pendingResolvers.get(seat);
+      if (res) {
+        net.pendingResolvers.delete(seat);
+        res(msg);
+      }
+      return;
+    }
+
+    if (msg.type === 'request_next_round') {
+      if (state.phase === 'result') startAutomaticRound(false);
+      return;
+    }
+
+    if (msg.type === 'chat') {
+      const seat = [1, 2, 3].find(rs => net.seats[rs].peerId === conn.peer);
+      if (seat === undefined) return;
+      const txt = String(msg.text || '').trim().slice(0, 160);
+      if (!txt) return;
+      const sender = net.seats[seat].name;
+      const avatar = net.seats[seat].avatar;
+      addChatMessage(sender, avatar, txt);
+      net.broadcast({ type: 'chat_msg', sender, avatar, text: txt });
+      return;
+    }
+  }
+
+  async function guestJoinRoom() {
+    const rawCode = document.getElementById('mp-join-code').value;
+    const codeInfo = normalizeRoomCode(rawCode);
+    if (!codeInfo) {
+      setMpStatus('Enter a valid room code (e.g. PEONY-4821 or 4821).', true);
+      return;
+    }
+    const name = (document.getElementById('mp-name').value || 'Guest').trim().slice(0, 14) || 'Guest';
+    const av = document.querySelector('#mp-avatars .av-chip.active')?.dataset.av || '🌸';
+    setMpStatus(`Connecting to ${codeInfo.display}...`);
+
+    try {
+      const PeerCtor = await loadPeerJS();
+      net.resetToSolo();
+      const peer = new PeerCtor();
+      net.peer = peer;
+
+      peer.on('open', () => {
+        const conn = peer.connect(codeInfo.peerId, { reliable: true });
+        net.hostConn = conn;
+        conn.on('open', () => {
+          conn.send({ type: 'hello', name, avatar: av });
+        });
+        conn.on('data', (msg) => onGuestReceive(msg));
+        conn.on('close', () => {
+          showToast('Disconnected from host — back to Solo.', 2500);
+          net.resetToSolo();
+        });
+        conn.on('error', () => {
+          setMpStatus('Could not reach host room (check code or host firewall).', true);
+        });
+      });
+
+      peer.on('error', (err) => {
+        setMpStatus(`Connection error: ${err.type || err.message}`, true);
+      });
+    } catch (err) {
+      setMpStatus(err.message, true);
+    }
+  }
+
+  async function onGuestReceive(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'host_closed') {
+      setMpStatus(msg.reason || 'Room closed.', true);
+      net.resetToSolo();
+      return;
+    }
+    if (msg.type === 'seat_assigned') {
+      net.role = 'guest';
+      net.mySeat = msg.seat;
+      net.roomCode = msg.code;
+      net.seats = msg.seats;
+      setBotDifficulty(msg.botDifficulty, true);
+      document.getElementById('mp-room-code').textContent = msg.code;
+      document.getElementById('mp-setup-view').style.display = 'none';
+      document.getElementById('mp-room-view').style.display = '';
+      document.getElementById('mp-host-controls').style.display = 'none';
+      document.getElementById('mp-guest-controls').style.display = '';
+      document.getElementById('btn-room').textContent = `🌐 ${msg.code}`;
+      document.getElementById('btn-room').classList.add('active');
+      document.getElementById('btn-diff').style.display = 'none';
+      renderLobbySeats();
+      updateRemainingWallUI();
+      setMpStatus(`Joined Seat ${msg.seat + 1}! Waiting for host...`);
+      return;
+    }
+    if (msg.type === 'lobby') {
+      net.seats = msg.seats;
+      if (msg.botDifficulty) setBotDifficulty(msg.botDifficulty, true);
+      renderLobbySeats();
+      updateRemainingWallUI();
+      return;
+    }
+    if (msg.type === 'fx_shuffle') {
+      sfx.unlock();
+      hideActionBar();
+      document.getElementById('welcome-overlay').classList.remove('show');
+      document.getElementById('mp-overlay').classList.remove('show');
+      document.getElementById('result-overlay').classList.remove('show');
+      document.getElementById('jin-card').style.display = 'none';
+      state.phase = 'shuffling';
+      state.round = msg.round;
+      state.dealerSeat = toVisualSeat(msg.dealerSeat);
+      net.seats = msg.seats;
+      net.guestMyHandIds = [];
+      state.hands = [[], [], [], []];
+      state.bonuses = [[], [], [], []];
+      state.melds = [[], [], [], []];
+      state.discards = [[], [], [], []];
+      state.jinCode = -1;
+      state.jinIndicator = null;
+      showToast('Automatic table shuffling & dealing...', 0);
+      sfx.playElevatorWhoosh();
+      await animateVal('lidOpen', 1.0, 0.35);
+      state.tiles.forEach(t => {
+        t.visible = true; t.showJinGlow = false; t.isSelected = false; t.isHovered = false; t.isHinted = false; t.isLastDiscard = false;
+        launchArc(t, [(Math.random() - 0.5) * 1.9, -1.65, (Math.random() - 0.5) * 1.9], [Math.random() * 5, Math.random() * 5, Math.random() * 5], 0.65, 0.4, 0.9);
+      });
+      sfx.startShuffleMachine();
+      await sleep(750);
+      state.shuffleRumble = 1.0;
+      await animateVal('lidOpen', 0.0, 0.32);
+      await sleep(700);
+      state.shuffleRumble = 0;
+      sfx.stopShuffleMachine();
+      sfx.playDice();
+      return;
+    }
+    if (msg.type === 'chat_msg') {
+      addChatMessage(String(msg.sender || 'Player'), String(msg.avatar || '🎀'), String(msg.text || ''));
+      return;
+    }
+    if (msg.type === 'log_entry') {
+      addLogEntry(String(msg.text || ''), String(msg.tag || 'play'), false);
+      return;
+    }
+    if (msg.type === 'sync') {
+      applyGuestSync(msg);
+      return;
+    }
+    if (msg.type === 'result') {
+      state.phase = 'result';
+      state.awaitingPlayerDiscard = false;
+      state.scores = [0, 1, 2, 3].map(v => msg.scores[(v + net.mySeat) % 4]);
+      state.round = msg.round;
+      state.dealerSeat = toVisualSeat(msg.dealerSeat);
+      state.jinCode = msg.jinCode;
+      hideActionBar();
+      document.getElementById('tenpai-bar').classList.remove('show');
+      // Reveal all 4 hands visually on Guest's table!
+      applyGuestRevealedHands(msg.revealHands);
+      sfx.playWin();
+      fx.burst(toVisualSeat(msg.winner) === 0 ? 90 : 45, 'win', window.innerWidth * 0.5, window.innerHeight * 0.36);
+      updateRemainingWallUI();
+      await sleep(600);
+      showResultModal(msg.winner, msg.winRes, msg.winHand, msg.sc, msg.meldsWinner, msg.bonusesCount);
+      return;
+    }
+    if (msg.type === 'draw_round') {
+      state.phase = 'result';
+      state.awaitingPlayerDiscard = false;
+      state.scores = [0, 1, 2, 3].map(v => msg.scores[(v + net.mySeat) % 4]);
+      state.round = msg.round;
+      state.dealerSeat = toVisualSeat(msg.dealerSeat);
+      hideActionBar();
+      applyGuestRevealedHands(msg.revealHands);
+      updateRemainingWallUI();
+      showDrawModal();
+    }
+  }
+
+  function guestAssignTile(pack, usedSet) {
+    const byId = state.tiles[pack.id];
+    const t = byId && !usedSet.has(byId) ? byId : state.tiles.find(x => !usedSet.has(x));
+    usedSet.add(t);
+    if (!pack.hidden && pack.code !== undefined) {
+      t.code = pack.code;
+      t.suit = pack.suit;
+      t.rank = pack.rank;
+      t.isBonus = isBonusSuit(pack.suit);
+      t.concealed = false;
+    } else if (pack.hidden) {
+      t.code = 42;
+      t.showJinGlow = false;
+      t.concealed = true;
+    }
+    t.visible = true;
+    return t;
+  }
+
+  function applyGuestRevealedHands(realHands) {
+    const used = new Set();
+    state.hands = [[], [], [], []];
+    for (let rs = 0; rs < 4; rs++) {
+      const vs = toVisualSeat(rs);
+      state.hands[vs] = (realHands[rs] || []).map(p => guestAssignTile(p, used));
+    }
+    computeSeatLayouts(true);
+  }
+
+  function applyGuestSync(snap) {
+    net.seats = snap.seats;
+    net.guestWallLeft = snap.wallRemaining;
+    state.round = snap.round;
+    state.dealerSeat = toVisualSeat(snap.dealerSeat);
+    state.activeSeat = toVisualSeat(snap.activeSeat);
+    state.scores = [0, 1, 2, 3].map(v => snap.scores[(v + net.mySeat) % 4]);
+    state.phase = snap.phase === 'result' ? 'result' : (snap.prompt ? 'awaitAction' : 'play');
+    state.awaitingPlayerDiscard = Boolean(snap.awaitingDiscard);
+
+    // Update Gold/Jin card
+    if (snap.jinCode >= 0 && snap.jinCode !== state.jinCode) {
+      state.jinCode = snap.jinCode;
+      drawMiniTileCanvas(document.getElementById('jin-canvas'), state.jinCode);
+      document.getElementById('jin-name').textContent = tileLabel(state.jinCode);
+      document.getElementById('jin-card').style.display = 'flex';
+      fx.burst(38, 'gold', window.innerWidth * 0.5, window.innerHeight * 0.30);
+    }
+
+    const used = new Set();
+    // Keep Guest's manual tile order!
+    const incomingMap = new Map(snap.myHand.map(p => [p.id, p]));
+    const orderedIds = net.guestMyHandIds.filter(id => incomingMap.has(id));
+    snap.myHand.forEach(p => { if (!orderedIds.includes(p.id)) orderedIds.push(p.id); });
+    net.guestMyHandIds = orderedIds;
+
+    state.hands = [[], [], [], []];
+    state.hands[0] = orderedIds.map(id => guestAssignTile(incomingMap.get(id), used));
+    state.justDrawnTile = snap.justDrawnId >= 0 ? state.hands[0].find(t => t.id === snap.justDrawnId) || null : null;
+
+    state.bonuses = [[], [], [], []];
+    state.melds = [[], [], [], []];
+    state.discards = [[], [], [], []];
+    state.lastDiscardTile = null;
+
+    for (let rs = 0; rs < 4; rs++) {
+      const vs = toVisualSeat(rs);
+      state.bonuses[vs] = (snap.bonuses[rs] || []).map(p => { const t = guestAssignTile(p, used); t.zone = 'bonus'; t.seat = vs; return t; });
+      state.melds[vs] = (snap.melds[rs] || []).map(m => ({
+        type: m.type,
+        tiles: m.tiles.map(p => { const t = guestAssignTile(p, used); t.zone = 'meld'; t.seat = vs; return t; }),
+      }));
+      state.discards[vs] = (snap.discards[rs] || []).map(p => {
+        const t = guestAssignTile(p, used);
+        t.zone = 'discard'; t.seat = vs;
+        if (t.id === snap.lastDiscardId) state.lastDiscardTile = t;
+        return t;
+      });
+    }
+
+    if (snap.jinIndicator) {
+      state.jinIndicator = guestAssignTile(snap.jinIndicator, used);
+      state.jinIndicator.zone = 'jinIndicator';
+    } else {
+      state.jinIndicator = null;
+    }
+
+    // Assign dummy face-down tiles for opponents' hidden hands
+    for (let rs = 0; rs < 4; rs++) {
+      const vs = toVisualSeat(rs);
+      if (vs === 0) continue;
+      if (snap.revealedHands && snap.revealedHands[rs]) {
+        state.hands[vs] = snap.revealedHands[rs].map(p => guestAssignTile(p, used));
+      } else {
+        const cnt = snap.handCounts[rs] || 0;
+        for (let k = 0; k < cnt; k++) {
+          const dt = state.tiles.find(x => !used.has(x));
+          if (!dt) break;
+          used.add(dt);
+          dt.visible = true;
+          dt.zone = 'hand';
+          dt.seat = vs;
+          dt.showJinGlow = false;
+          state.hands[vs].push(dt);
+        }
+      }
+    }
+
+    // Remaining wall stacks (face down blush-pink backs!)
+    const wallCount = Math.min(TOTAL_TILES, snap.wallRemaining + RESERVE_TILES);
+    let placedWall = 0;
+    for (const t of state.tiles) {
+      if (used.has(t)) continue;
+      if (placedWall < wallCount) {
+        const tf = getWallFaceDownTransform(placedWall++);
+        t.visible = true;
+        t.arc = null;
+        t.zone = 'wall';
+        t.targetPos = [...tf.pos];
+        t.targetRot = [...tf.rot];
+        t.targetScale = tf.scale;
+        t.showJinGlow = false;
+      } else {
+        t.visible = false;
+      }
+    }
+    state.wallSlotOpen = 0.85;
+
+    if (snap.sfxEvent === 'discard' && state.lastDiscardTile) {
+      const dt = state.lastDiscardTile;
+      sfx.playDiscard(sfx.panFromX(dt.targetPos[0]), 0.95);
+    } else if (snap.sfxEvent === 'discard') {
+      sfx.playDiscard(0, 0.9);
+    }
+    if (snap.sfxEvent === 'meld') sfx.playMeld();
+    if (snap.sfxEvent === 'jin') sfx.playJinReveal();
+    if (snap.bubble) showBubble(toVisualSeat(snap.bubble.seat), snap.bubble.text, snap.bubble.gold, 1300);
+    if (snap.toast) showToast(snap.toast, 2200);
+    else if (snap.awaitingDiscard) showToast('Your turn — drag to felt or click twice to discard', 0);
+
+    computeSeatLayouts(snap.revealHands);
+    updateRemainingWallUI();
+    updateTenpaiUI();
+
+    if (snap.prompt) showGuestPrompt(snap.prompt);
+    else hideActionBar();
+  }
+
+  function showGuestPrompt(p) {
+    const bar = document.getElementById('action-bar');
+    bar.innerHTML = '';
+    const send = (payload) => {
+      hideActionBar();
+      state.phase = 'play';
+      net.sendToHost({ type: 'action', ...payload });
+    };
+
+    if (p.win) {
+      const btn = document.createElement('button');
+      btn.className = 'act-btn act-win';
+      btn.innerHTML = `✨ Win! ${p.win.titleCN}`;
+      btn.onclick = () => send({ kind: 'win' });
+      bar.appendChild(btn);
+    }
+
+    if (p.kind === 'self' && p.kongs) {
+      p.kongs.forEach(kg => {
+        const btn = document.createElement('button');
+        btn.className = 'act-btn act-kong';
+        btn.textContent = `Kong ${kg.label}`;
+        btn.onclick = () => send({ kind: 'self_kong', kongIdx: kg.idx });
+        bar.appendChild(btn);
+      });
+    }
+
+    if (p.kind === 'claim') {
+      if (p.canKong) {
+        const btn = document.createElement('button');
+        btn.className = 'act-btn act-kong';
+        btn.textContent = `Kong ${tileShortName(p.tileCode)}`;
+        btn.onclick = () => send({ kind: 'kong' });
+        bar.appendChild(btn);
+      }
+      if (p.canPong) {
+        const btn = document.createElement('button');
+        btn.className = 'act-btn act-pong';
+        btn.textContent = `Pong ${tileShortName(p.tileCode)}`;
+        btn.onclick = () => send({ kind: 'pong' });
+        bar.appendChild(btn);
+      }
+      if (p.chows && p.chows.length > 0) {
+        // Consistent tile-preview Chow UI even for a single option!
+        const grp = document.createElement('div');
+        grp.className = 'chow-choice-group';
+        const lbl = document.createElement('span');
+        lbl.style.cssText = 'font-size:11.5px;font-weight:800;color:#1d6952;padding:0 4px;';
+        lbl.textContent = 'Chow:';
+        grp.appendChild(lbl);
+        p.chows.forEach(c => {
+          const ob = document.createElement('button');
+          ob.className = 'chow-option-btn';
+          ob.title = `Chow ${c.ranks.join('-')}`;
+          let marked = false;
+          c.codes.forEach(code => {
+            const cv = document.createElement('canvas');
+            cv.width = 52; cv.height = 72;
+            if (!marked && code === p.tileCode) { cv.className = 'claimed'; marked = true; }
+            drawMiniTileCanvas(cv, code);
+            ob.appendChild(cv);
+          });
+          ob.onclick = () => send({ kind: 'chow', chowIdx: c.idx });
+          grp.appendChild(ob);
+        });
+        bar.appendChild(grp);
+      }
+    }
+
+    const skip = document.createElement('button');
+    skip.className = 'act-btn act-skip';
+    skip.textContent = p.kind === 'self' ? 'Keep Playing' : 'Skip';
+    skip.onclick = () => send({ kind: 'skip' });
+    bar.appendChild(skip);
+    bar.classList.add('show');
+  }
+
+  // Lobby modal UI wiring
+  let mpMode = 'host';
+  function openMpModal(preferJoin = false) {
+    mpMode = preferJoin ? 'join' : 'host';
+    document.getElementById('mp-tab-host').classList.toggle('active', mpMode === 'host');
+    document.getElementById('mp-tab-join').classList.toggle('active', mpMode === 'join');
+    document.getElementById('mp-code-field').style.display = mpMode === 'join' ? '' : 'none';
+    document.getElementById('btn-mp-go').textContent = mpMode === 'join' ? 'Join Room' : 'Create Room';
+    if (net.role === 'solo') {
+      document.getElementById('mp-setup-view').style.display = '';
+      document.getElementById('mp-room-view').style.display = 'none';
+      const nm = document.getElementById('mp-name');
+      if (nm.value === 'Host' && mpMode === 'join') nm.value = 'Guest';
+      if (nm.value === 'Guest' && mpMode === 'host') nm.value = 'Host';
+    } else {
+      document.getElementById('mp-setup-view').style.display = 'none';
+      document.getElementById('mp-room-view').style.display = '';
+      renderLobbySeats();
+    }
+    document.getElementById('mp-overlay').classList.add('show');
+  }
+
+  document.getElementById('btn-room').addEventListener('click', () => openMpModal(false));
+  document.getElementById('btn-welcome-mp').addEventListener('click', () => openMpModal(false));
+  document.getElementById('btn-close-mp').addEventListener('click', () => document.getElementById('mp-overlay').classList.remove('show'));
+
+  document.getElementById('mp-tab-host').addEventListener('click', () => openMpModal(false));
+  document.getElementById('mp-tab-join').addEventListener('click', () => openMpModal(true));
+
+  document.querySelectorAll('#mp-avatars .av-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#mp-avatars .av-chip').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
+  });
+
+  document.getElementById('btn-mp-go').addEventListener('click', () => {
+    if (mpMode === 'host') hostCreateRoom();
+    else guestJoinRoom();
+  });
+
+  document.getElementById('btn-mp-start').addEventListener('click', () => startAutomaticRound(true));
+  document.getElementById('btn-mp-leave').addEventListener('click', () => {
+    net.resetToSolo();
+    document.getElementById('mp-setup-view').style.display = '';
+    document.getElementById('mp-room-view').style.display = 'none';
+    setMpStatus('Back to Solo mode.');
+  });
+
+  document.getElementById('btn-mp-copy').addEventListener('click', () => {
+    const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(net.roomCode)}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(
+        () => setMpStatus(`Copied invite link for ${net.roomCode}!`),
+        () => setMpStatus(`Share code: ${net.roomCode}`)
+      );
+    } else {
+      setMpStatus(`Share code: ${net.roomCode}`);
+    }
+  });
+
+  // Auto-open Join modal if opened via ?room=PEONY-XXXX invite link!
+  const urlRoom = new URLSearchParams(location.search).get('room');
+  if (urlRoom) {
+    document.getElementById('mp-join-code').value = urlRoom.toUpperCase();
+    openMpModal(true);
+  }
+
+  // =========================================================================
+  // 15. MAIN ANIMATION LOOP
+  // =========================================================================
+
+  snapWallPreview();
+  updateRemainingWallUI();
+
+  let prevTime = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - prevTime) / 1000, 0.05);
+    prevTime = now;
+    const tSec = now * 0.001;
+
+    // Spin 3D dice while rolling & bounce cleanly to rest!
+    state.dice.forEach((d, i) => {
+      if (state.diceSpinning) {
+        d.rx += dt * (15 + i * 3);
+        d.ry += dt * (11 - i * 2);
+        d.rz += dt * (13 + i * 4);
+        d.y = Math.abs(Math.sin(tSec * 14 + i * 1.4)) * 0.26;
+      } else if (d.settling) {
+        d.vy -= 22 * dt;
+        d.y += d.vy * dt;
+        if (d.y <= 0) {
+          d.y = 0;
+          if (Math.abs(d.vy) > 1.2) {
+            d.vy = -d.vy * 0.42;
+            sfx.playClack(1.6 + i * 0.1, 0.26, i === 0 ? -0.14 : 0.14, 0.55);
+          } else {
+            d.vy = 0;
+            d.settling = false;
+          }
+        }
+      }
+    });
+
+    // Update all 144 tile springs, Tier-1 ballistic throws, wobble & Gold shake!
+    const follow = clamp(dt * 12.5, 0, 1);
+    for (let i = 0; i < state.tiles.length; i++) {
+      const t = state.tiles[i];
+
+      if (t === state.draggingTile && state.dragTargetPos) {
+        const vx = state.dragTargetPos[0] - t.pos[0];
+        const vz = state.dragTargetPos[2] - t.pos[2];
+        t.pos[0] = lerp(t.pos[0], state.dragTargetPos[0], clamp(dt * 20, 0, 1));
+        t.pos[1] = lerp(t.pos[1], state.dragTargetPos[1], clamp(dt * 20, 0, 1));
+        t.pos[2] = lerp(t.pos[2], state.dragTargetPos[2], clamp(dt * 20, 0, 1));
+        t.rot[0] = lerp(t.rot[0], clamp(-0.55 + vz * 0.4, -1.2, 0.2), clamp(dt * 14, 0, 1));
+        t.rot[1] = lerp(t.rot[1], clamp(vx * 0.2, -0.3, 0.3), clamp(dt * 14, 0, 1));
+        t.rot[2] = lerp(t.rot[2], clamp(-vx * 0.32, -0.45, 0.45), clamp(dt * 14, 0, 1));
+        t.scale = lerp(t.scale, 1.05, clamp(dt * 14, 0, 1));
+        continue;
+      }
+
+      if (t.phys) {
+        const ph = t.phys;
+        ph.vy -= 34.0 * dt;
+        t.pos[0] += ph.vx * dt;
+        t.pos[1] += ph.vy * dt;
+        t.pos[2] += ph.vz * dt;
+        t.rot[0] = lerp(t.rot[0], t.targetRot[0], clamp(dt * 10, 0, 1)) + ph.vrx * dt * 0.35;
+        t.rot[1] = lerp(t.rot[1], t.targetRot[1], clamp(dt * 10, 0, 1));
+        t.rot[2] = lerp(t.rot[2], t.targetRot[2], clamp(dt * 10, 0, 1)) + ph.vrz * dt * 0.35;
+        t.scale = lerp(t.scale, t.targetScale, clamp(dt * 14, 0, 1));
+
+        if (t.pos[1] <= ph.groundY) {
+          t.pos[1] = ph.groundY;
+          const pan = sfx.panFromX(t.pos[0]);
+          if (ph.bounces === 0) {
+            sfx.playDiscard(pan, ph.intensity);
+          } else if (ph.bounces === 1) {
+            sfx.playBounce(pan, ph.intensity * 0.52);
+          }
+          ph.bounces++;
+          ph.vy = -ph.vy * 0.30;
+          ph.vx *= 0.28;
+          ph.vz *= 0.28;
+          ph.vrx *= 0.25;
+          ph.vrz *= 0.25;
+          if (ph.bounces >= 2 || Math.abs(ph.vy) < 1.05) {
+            t.phys = null; // Smoothly snap rest via spring below!
+          }
+        }
+        continue;
+      }
+
+      if (t.arc) {
+        t.arc.t += dt;
+        const p = clamp(t.arc.t / t.arc.dur, 0, 1);
+        const ep = easeOutCubic(p);
+        t.pos[0] = lerp(t.arc.start[0], t.arc.end[0], ep);
+        t.pos[2] = lerp(t.arc.start[2], t.arc.end[2], ep);
+        t.pos[1] = lerp(t.arc.start[1], t.arc.end[1], ep) + Math.sin(p * Math.PI) * t.arc.height;
+        if (p >= 1) t.arc = null;
+      } else {
+        t.pos[0] = lerp(t.pos[0], t.targetPos[0], follow);
+        t.pos[1] = lerp(t.pos[1], t.targetPos[1], follow);
+        t.pos[2] = lerp(t.pos[2], t.targetPos[2], follow);
+      }
+
+      // Damped harmonic wobble when neighboring rack tiles get bumped!
+      if (Math.abs(t.wobble) > 0.001 || Math.abs(t.wobbleVel) > 0.001) {
+        const springF = -165 * t.wobble - 15 * t.wobbleVel;
+        t.wobbleVel += springF * dt;
+        t.wobble += t.wobbleVel * dt;
+      } else {
+        t.wobble = 0; t.wobbleVel = 0;
+      }
+
+      t.rot[0] = lerp(t.rot[0], t.targetRot[0], follow);
+      t.rot[1] = lerp(t.rot[1], t.targetRot[1], follow);
+      t.rot[2] = lerp(t.rot[2], t.targetRot[2], follow) + t.wobble * 0.09;
+      t.scale = lerp(t.scale, t.targetScale, follow);
+
+      // Springy reject shake when trying to discard a Gold (Jin) wildcard!
+      if (t.shakeT > 0) {
+        t.shakeT = Math.max(0, t.shakeT - dt);
+        const s = Math.sin(t.shakeT * 52) * (t.shakeT / 0.42);
+        t.rot[2] += s * 0.24;
+        t.pos[0] += s * 0.09;
+      }
+    }
+
+    // Playful bounce on hinted tile
+    if (state.hintedTile && state.hintedTile !== state.draggingTile) {
+      state.hintedTile.pos[1] += Math.sin(tSec * 7.5) * 0.012;
+    }
+
+    // Playful shimmer float on Jin indicator tile
+    if (state.jinIndicator && !state.jinIndicator.arc) {
+      state.jinIndicator.pos[1] = state.jinIndicator.targetPos[1] + Math.sin(tSec * 3.0) * 0.05;
+    }
+
+    renderer.render(state, tSec);
+    fx.updateAndDraw(dt);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Subtle ambient welcome check
+  window.addEventListener('resize', () => renderer.resize());
+})();

@@ -1,0 +1,1534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Peony Mahjong — 3D Fujian Auto-Table</title>
+  <style>
+    :root {
+      --pink-50: #fff5f8;
+      --pink-100: #ffe4ec;
+      --pink-200: #ffc6d8;
+      --pink-300: #f99bb9;
+      --pink-400: #ee6f98;
+      --pink-500: #d84b7a;
+      --pink-600: #b2325f;
+      --plum-900: #4b2032;
+      --plum-700: #6e374e;
+      --gold-200: #fff0b8;
+      --gold-400: #f2c14e;
+      --gold-600: #b97d10;
+      --mint-500: #2b8a6b;
+      --glass-bg: rgba(255, 245, 249, 0.80);
+      --glass-border: rgba(255, 255, 255, 0.85);
+      --shadow-soft: 0 10px 28px rgba(154, 48, 86, 0.16);
+      --shadow-btn: 0 6px 16px rgba(178, 50, 95, 0.24);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      color: var(--plum-900);
+      background:
+        radial-gradient(circle at 50% 35%, #fff2f6 0%, #f9d8e3 48%, #eab8ca 100%);
+    }
+
+    #gl-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    #gl-canvas.dragging-tile { cursor: grabbing; }
+    #gl-canvas.hover-tile { cursor: pointer; }
+    #gl-canvas.orbiting { cursor: grabbing; }
+
+    #fx-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 25;
+    }
+
+    /* HUD Layer */
+    .hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    .hud-interactive {
+      pointer-events: auto;
+    }
+
+    .glass-pill {
+      background: var(--glass-bg);
+      border: 1.5px solid var(--glass-border);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-radius: 18px;
+      box-shadow: var(--shadow-soft);
+    }
+
+    /* Top Bar */
+    .top-left {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      max-width: 52vw;
+    }
+
+    .brand-chip {
+      padding: 8px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      color: var(--pink-600);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .brand-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--plum-700);
+    }
+
+    .meta-dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--pink-300);
+    }
+
+    .jin-card {
+      padding: 6px 12px 6px 8px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: linear-gradient(135deg, rgba(255, 248, 224, 0.94), rgba(255, 232, 241, 0.90));
+      border: 1.5px solid rgba(242, 193, 78, 0.85);
+      box-shadow: 0 8px 22px rgba(212, 148, 24, 0.22);
+    }
+
+    .jin-mini-tile {
+      width: 34px;
+      height: 46px;
+      border-radius: 6px;
+      background: linear-gradient(180deg, #fffdf9, #fff0f4);
+      border: 2px solid var(--gold-400);
+      box-shadow: 0 3px 0 #e69eb7, 0 4px 10px rgba(185, 125, 16, 0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .jin-mini-tile canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .jin-info {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.2;
+    }
+
+    .jin-label {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.9px;
+      color: var(--gold-600);
+      text-transform: uppercase;
+    }
+
+    .jin-name {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--plum-900);
+    }
+
+    .jin-sub {
+      font-size: 10.5px;
+      color: var(--plum-700);
+      font-weight: 600;
+    }
+
+    /* Top Right Controls */
+    .top-right {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      max-width: 46vw;
+    }
+
+    .tool-btn {
+      height: 36px;
+      padding: 0 12px;
+      border: 1.5px solid var(--glass-border);
+      background: var(--glass-bg);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-radius: 999px;
+      color: var(--plum-900);
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      box-shadow: 0 5px 14px rgba(154, 48, 86, 0.13);
+      transition: transform 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+    }
+
+    .tool-btn:hover {
+      transform: translateY(-1px);
+      background: rgba(255, 255, 255, 0.95);
+      box-shadow: 0 8px 18px rgba(154, 48, 86, 0.2);
+    }
+
+    .tool-btn:active {
+      transform: translateY(1px);
+    }
+
+    .tool-btn.active {
+      background: linear-gradient(135deg, var(--pink-400), var(--pink-500));
+      color: #fff;
+      border-color: #fff;
+    }
+
+    /* Player Nameplates */
+    .seat-badge {
+      position: absolute;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px 5px 6px;
+      border-radius: 999px;
+      background: rgba(255, 246, 250, 0.80);
+      border: 1.5px solid rgba(255, 255, 255, 0.85);
+      box-shadow: 0 5px 14px rgba(130, 40, 74, 0.13);
+      backdrop-filter: blur(8px);
+      font-size: 12px;
+      font-weight: 700;
+      transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+    }
+
+    .seat-badge.active {
+      border-color: #f06595;
+      background: rgba(255, 224, 238, 0.96);
+      box-shadow: 0 0 0 3px rgba(240, 101, 149, 0.42), 0 8px 18px rgba(196, 52, 102, 0.24);
+      transform: scale(1.04);
+    }
+
+    .seat-avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #ffd4e3, #f59bb8);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      box-shadow: inset 0 -1px 3px rgba(140, 30, 70, 0.18);
+    }
+
+    .seat-details {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
+    }
+
+    .seat-name {
+      font-size: 11.5px;
+      font-weight: 800;
+      color: var(--plum-900);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .dealer-tag {
+      font-size: 9px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--pink-500);
+      color: #fff;
+      font-weight: 800;
+    }
+
+    .seat-stats {
+      font-size: 10.5px;
+      color: var(--plum-700);
+      font-weight: 600;
+    }
+
+    .seat-top { top: 72px; left: 50%; transform: translateX(-50%); }
+    .seat-top.active { transform: translateX(-50%) scale(1.05); }
+    .seat-left { left: 16px; top: 44%; transform: translateY(-50%); }
+    .seat-left.active { transform: translateY(-50%) scale(1.05); }
+    .seat-right { right: 16px; top: 44%; transform: translateY(-50%); }
+    .seat-right.active { transform: translateY(-50%) scale(1.05); }
+    .seat-bottom { left: 16px; bottom: 16px; }
+
+    /* Speech / Callout Bubbles */
+    .bubble {
+      position: absolute;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: #fff;
+      border: 2px solid var(--pink-300);
+      color: var(--pink-600);
+      font-size: 12.5px;
+      font-weight: 800;
+      box-shadow: 0 8px 20px rgba(154, 48, 86, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+      white-space: nowrap;
+      z-index: 18;
+    }
+
+    .bubble.show {
+      opacity: 1;
+    }
+
+    .bubble.gold {
+      background: linear-gradient(135deg, #fff9de, #ffe69a);
+      border-color: var(--gold-400);
+      color: #8c5a00;
+    }
+
+    .bubble-top { top: 118px; left: 50%; transform: translate(-50%, -6px); }
+    .bubble-top.show { transform: translate(-50%, 0); }
+    .bubble-left { left: 16px; top: calc(44% + 34px); transform: translateY(-6px); }
+    .bubble-left.show { transform: translateY(0); }
+    .bubble-right { right: 16px; top: calc(44% + 34px); transform: translateY(-6px); }
+    .bubble-right.show { transform: translateY(0); }
+    .bubble-bottom { left: 50%; bottom: 204px; transform: translate(-50%, 6px); }
+    .bubble-bottom.show { transform: translate(-50%, 0); }
+
+    /* Center Status Toast (shuffle phase / your turn / hint) */
+    #status-toast {
+      position: absolute;
+      top: 118px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(75, 32, 50, 0.84);
+      color: #fff6f9;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      box-shadow: 0 8px 20px rgba(75, 32, 50, 0.22);
+      opacity: 0;
+      transition: opacity 0.24s ease, transform 0.24s ease;
+      pointer-events: none;
+      max-width: min(500px, 68vw);
+      text-align: center;
+      white-space: nowrap;
+      z-index: 20;
+    }
+
+    #status-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Hovered / Selected tile readout */
+    #tile-tooltip {
+      position: absolute;
+      bottom: 14px;
+      right: 16px;
+      padding: 7px 13px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--plum-900);
+      opacity: 0;
+      transition: opacity 0.16s ease;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      pointer-events: none;
+    }
+
+    #tile-tooltip.show {
+      opacity: 1;
+    }
+
+    #tile-tooltip .gold-pill {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #ffe68e, #f2be42);
+      color: #6b4300;
+      font-size: 10px;
+      font-weight: 800;
+    }
+
+    /* Ready / Tenpai Waiting Pill */
+    #tenpai-bar {
+      position: absolute;
+      right: 16px;
+      bottom: 60px;
+      padding: 8px 12px;
+      display: none;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+      background: linear-gradient(135deg, rgba(255, 250, 232, 0.94), rgba(255, 234, 243, 0.92));
+      border: 1.5px solid var(--gold-400);
+    }
+
+    #tenpai-bar.show {
+      display: flex;
+    }
+
+    .tenpai-title {
+      font-size: 10.5px;
+      font-weight: 800;
+      color: var(--gold-600);
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+    }
+
+    .tenpai-tiles {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      max-width: 240px;
+    }
+
+    .tenpai-chip {
+      width: 30px;
+      height: 40px;
+      border-radius: 5px;
+      background: #fffdfb;
+      border: 1.5px solid var(--pink-300);
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 2px 0 #e69eb7;
+    }
+
+    .tenpai-chip canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Action Bar (Win / Kong / Pong / Chow / Skip) */
+    #action-bar {
+      position: absolute;
+      left: 50%;
+      bottom: 148px;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 14px;
+      border-radius: 999px;
+      background: rgba(255, 240, 246, 0.92);
+      border: 2px solid #fff;
+      box-shadow: 0 12px 32px rgba(154, 48, 86, 0.28);
+      backdrop-filter: blur(12px);
+      z-index: 22;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    #action-bar.show {
+      display: flex;
+      animation: popIn 0.2s cubic-bezier(0.22, 1.25, 0.36, 1);
+    }
+
+    @keyframes popIn {
+      from { opacity: 0; transform: translateX(-50%) translateY(10px) scale(0.92); }
+      to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+    }
+
+    .act-btn {
+      height: 40px;
+      padding: 0 18px;
+      border-radius: 999px;
+      border: 2px solid rgba(255, 255, 255, 0.9);
+      font-size: 13.5px;
+      font-weight: 800;
+      cursor: pointer;
+      color: #fff;
+      box-shadow: var(--shadow-btn);
+      transition: transform 0.12s ease, filter 0.12s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .act-btn:hover { transform: translateY(-2px) scale(1.03); filter: brightness(1.05); }
+    .act-btn:active { transform: translateY(1px) scale(0.98); }
+
+    .act-win {
+      background: linear-gradient(135deg, #f8c842, #e07b1c);
+      color: #4a2300;
+      box-shadow: 0 6px 20px rgba(224, 123, 28, 0.45);
+      animation: pulseGold 1.2s ease-in-out infinite;
+    }
+    @keyframes pulseGold {
+      0%, 100% { box-shadow: 0 6px 20px rgba(224, 123, 28, 0.45); }
+      50% { box-shadow: 0 6px 26px rgba(248, 200, 66, 0.85), 0 0 0 5px rgba(255, 214, 96, 0.35); }
+    }
+
+    .act-kong { background: linear-gradient(135deg, #c25596, #912f6c); }
+    .act-pong { background: linear-gradient(135deg, #ee6f98, #c83d6e); }
+    .act-chow { background: linear-gradient(135deg, #43aa8b, #2b8267); }
+    .act-skip {
+      background: rgba(255, 255, 255, 0.9);
+      color: var(--plum-700);
+      border-color: var(--pink-200);
+      box-shadow: 0 4px 10px rgba(100, 40, 60, 0.12);
+    }
+
+    .chow-choice-group {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      background: rgba(67, 170, 139, 0.12);
+      padding: 4px 8px;
+      border-radius: 999px;
+    }
+
+    .chow-option-btn {
+      padding: 3px 6px;
+      border-radius: 10px;
+      border: 1.5px solid #43aa8b;
+      background: #fff;
+      display: inline-flex;
+      gap: 2px;
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+    .chow-option-btn:hover { transform: scale(1.06); background: #e9fbf5; }
+    .chow-option-btn canvas { width: 26px; height: 36px; display: block; border-radius: 3px; }
+    .chow-option-btn canvas.claimed { outline: 2px solid #ee6f98; outline-offset: -2px; }
+
+    /* Compact Chat + Action Log Panel (far-left margin, clear of hand & table!) */
+    #chat-panel {
+      position: absolute;
+      left: 14px;
+      top: 146px;
+      width: min(244px, 40vw);
+      height: 178px;
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+      background: rgba(255, 245, 250, 0.90);
+      border: 1.5px solid rgba(255, 255, 255, 0.92);
+      border-radius: 18px;
+      box-shadow: var(--shadow-soft);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      z-index: 21;
+    }
+
+    #chat-panel.show { display: flex; }
+
+    .chat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      border-bottom: 1px solid rgba(216, 75, 122, 0.14);
+      gap: 6px;
+    }
+
+    .chat-tabs {
+      display: flex;
+      gap: 4px;
+    }
+
+    .chat-tab {
+      border: none;
+      background: transparent;
+      color: var(--plum-700);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .chat-tab.active {
+      background: var(--pink-400);
+      color: #fff;
+    }
+
+    .chat-close {
+      border: none;
+      background: transparent;
+      color: var(--plum-700);
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+      line-height: 1;
+      padding: 0 3px;
+    }
+
+    .chat-feed {
+      flex: 1;
+      overflow-y: auto;
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11.5px;
+      line-height: 1.32;
+      -webkit-user-select: text;
+      user-select: text;
+    }
+
+    .chat-item {
+      word-break: break-word;
+    }
+
+    .chat-item.log {
+      color: var(--plum-700);
+    }
+
+    .chat-item.log .tag {
+      display: inline-block;
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 0 4px;
+      border-radius: 4px;
+      margin-right: 4px;
+      background: rgba(238, 111, 152, 0.16);
+      color: var(--pink-600);
+      text-transform: uppercase;
+    }
+
+    .chat-item.msg {
+      background: rgba(255, 255, 255, 0.85);
+      border: 1px solid rgba(249, 155, 185, 0.45);
+      border-radius: 10px;
+      padding: 3px 7px;
+      color: var(--plum-900);
+    }
+
+    .chat-item.msg b { color: var(--pink-600); }
+
+    .chat-form {
+      display: flex;
+      gap: 5px;
+      padding: 6px 8px;
+      border-top: 1px solid rgba(216, 75, 122, 0.14);
+      background: rgba(255, 255, 255, 0.55);
+    }
+
+    #chat-input {
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+      border-radius: 999px;
+      border: 1.5px solid var(--pink-200);
+      background: #fff;
+      padding: 0 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--plum-900);
+      outline: none;
+      -webkit-user-select: text;
+      user-select: text;
+    }
+
+    #chat-input:focus { border-color: var(--pink-400); }
+
+    #chat-send {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: none;
+      background: linear-gradient(135deg, #f47aa3, #cf3c70);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .unread-dot {
+      display: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #ff2e7a;
+      margin-left: 2px;
+    }
+    .unread-dot.show { display: inline-block; }
+
+    /* Control hint micro ribbon */
+    #hint-strip {
+      position: absolute;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(255, 245, 249, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.8);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--plum-700);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    /* Welcome Overlay */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 40;
+      padding: 20px;
+      background: rgba(120, 42, 72, 0.18);
+      backdrop-filter: blur(4px);
+    }
+
+    .overlay.show {
+      display: flex;
+    }
+
+    .welcome-card {
+      width: min(460px, 94vw);
+      padding: 28px 28px 24px;
+      border-radius: 28px;
+      background: linear-gradient(160deg, rgba(255, 250, 252, 0.96), rgba(255, 229, 239, 0.94));
+      border: 2px solid #fff;
+      box-shadow: 0 22px 60px rgba(130, 34, 70, 0.28);
+      text-align: center;
+    }
+
+    .welcome-kicker {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--pink-100);
+      color: var(--pink-600);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+
+    .welcome-card h1 {
+      font-size: 31px;
+      font-weight: 900;
+      letter-spacing: -0.5px;
+      color: var(--pink-600);
+      margin-bottom: 8px;
+    }
+
+    .welcome-card p {
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--plum-700);
+      margin-bottom: 18px;
+      font-weight: 500;
+    }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 20px;
+      text-align: left;
+    }
+
+    .feature-item {
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(249, 155, 185, 0.45);
+      border-radius: 14px;
+      padding: 9px 11px;
+      font-size: 12px;
+      line-height: 1.35;
+      color: var(--plum-900);
+    }
+
+    .feature-item b {
+      display: block;
+      color: var(--pink-600);
+      font-size: 12px;
+      margin-bottom: 2px;
+    }
+
+    .primary-cta {
+      width: 100%;
+      height: 50px;
+      border-radius: 999px;
+      border: 2px solid #fff;
+      background: linear-gradient(135deg, #f47aa3, #cf3c70);
+      color: #fff;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      box-shadow: 0 10px 24px rgba(196, 52, 102, 0.38);
+      transition: transform 0.14s ease, filter 0.14s ease;
+    }
+
+    .primary-cta:hover { transform: translateY(-2px); filter: brightness(1.04); }
+    .primary-cta:active { transform: translateY(1px); }
+
+    .secondary-cta {
+      margin-top: 10px;
+      width: 100%;
+      height: 38px;
+      border-radius: 999px;
+      border: 1.5px solid var(--pink-200);
+      background: rgba(255, 255, 255, 0.7);
+      color: var(--pink-600);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .diff-box {
+      margin-bottom: 16px;
+      text-align: left;
+    }
+
+    .diff-label {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      color: var(--pink-600);
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .diff-desc {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--plum-700);
+      letter-spacing: 0;
+      text-transform: none;
+    }
+
+    .diff-picker {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .diff-chip {
+      padding: 7px 4px;
+      border-radius: 13px;
+      border: 1.5px solid rgba(249, 155, 185, 0.55);
+      background: rgba(255, 255, 255, 0.80);
+      color: var(--plum-900);
+      font-size: 11.5px;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+
+    .diff-chip span {
+      font-size: 15px;
+      line-height: 1.1;
+    }
+
+    .diff-chip:hover {
+      transform: translateY(-1px);
+      background: #fff;
+    }
+
+    .diff-chip.active {
+      background: linear-gradient(135deg, #f47aa3, #cf3c70);
+      color: #fff;
+      border-color: #fff;
+      box-shadow: 0 5px 14px rgba(196, 52, 102, 0.30);
+    }
+
+    /* P2P Room Lobby Styles */
+    .mp-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+
+    .mp-tab {
+      height: 36px;
+      border-radius: 12px;
+      border: 1.5px solid var(--pink-200);
+      background: rgba(255, 255, 255, 0.72);
+      color: var(--plum-700);
+      font-weight: 800;
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    .mp-tab.active {
+      background: linear-gradient(135deg, #f47aa3, #cf3c70);
+      color: #fff;
+      border-color: #fff;
+    }
+
+    .mp-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 10px;
+      text-align: left;
+    }
+
+    .mp-field label {
+      font-size: 11px;
+      font-weight: 800;
+      color: var(--pink-600);
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+    }
+
+    .mp-input {
+      height: 40px;
+      border-radius: 12px;
+      border: 1.5px solid var(--pink-200);
+      background: #fff;
+      padding: 0 12px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--plum-900);
+      outline: none;
+    }
+
+    .mp-input:focus {
+      border-color: var(--pink-400);
+      box-shadow: 0 0 0 3px rgba(238, 111, 152, 0.22);
+    }
+
+    .mp-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .avatar-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .av-chip {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      border: 1.5px solid var(--pink-200);
+      background: #fff;
+      font-size: 17px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .av-chip.active {
+      border-color: var(--pink-500);
+      background: var(--pink-100);
+      box-shadow: 0 0 0 2px rgba(216, 75, 122, 0.25);
+    }
+
+    .room-code-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, #fff6f9, #ffe4ee);
+      border: 2px dashed var(--pink-300);
+      margin-bottom: 12px;
+    }
+
+    .room-code-val {
+      font-family: "Consolas", "Courier New", monospace;
+      font-size: 20px;
+      font-weight: 900;
+      letter-spacing: 1.5px;
+      color: var(--pink-600);
+    }
+
+    .mini-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1.5px solid var(--pink-300);
+      background: #fff;
+      color: var(--pink-600);
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .mini-btn:hover { background: var(--pink-50); }
+
+    .seat-list {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .seat-slot {
+      padding: 9px 10px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.85);
+      border: 1.5px solid rgba(249, 155, 185, 0.45);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      text-align: left;
+    }
+
+    .seat-slot.human {
+      border-color: var(--pink-400);
+      background: #fff;
+    }
+
+    .seat-slot-icon { font-size: 20px; }
+    .seat-slot-name { font-size: 12.5px; font-weight: 800; color: var(--plum-900); }
+    .seat-slot-tag { font-size: 10px; font-weight: 700; color: var(--plum-700); }
+    .seat-slot.human .seat-slot-tag { color: var(--mint-500); }
+
+    .mp-status {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--plum-700);
+      margin-top: 8px;
+      min-height: 18px;
+      text-align: center;
+    }
+
+    .mp-status.err { color: #c22252; }
+
+    .dual-cta {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .dual-cta .secondary-cta { margin-top: 0; }
+
+    /* Rules Modal */
+    .modal-card {
+      width: min(600px, 94vw);
+      max-height: 86vh;
+      overflow-y: auto;
+      padding: 24px 26px;
+      border-radius: 26px;
+      background: linear-gradient(170deg, rgba(255, 251, 253, 0.98), rgba(255, 234, 242, 0.97));
+      border: 2px solid #fff;
+      box-shadow: 0 22px 60px rgba(120, 32, 66, 0.30);
+    }
+
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .modal-header h2 {
+      font-size: 21px;
+      font-weight: 900;
+      color: var(--pink-600);
+    }
+
+    .close-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1.5px solid var(--pink-200);
+      background: #fff;
+      color: var(--pink-600);
+      font-size: 18px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .rule-section {
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(249, 155, 185, 0.45);
+      border-radius: 16px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .rule-section h3 {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--pink-600);
+      margin-bottom: 4px;
+    }
+
+    /* Result Modal */
+    .result-banner {
+      text-align: center;
+      margin-bottom: 14px;
+    }
+
+    .result-banner .badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #ffe797, #f5ba3b);
+      color: #6b4100;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+
+    .result-banner h2 {
+      font-size: 26px;
+      font-weight: 900;
+      color: var(--pink-600);
+    }
+
+    .result-hand {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      justify-content: center;
+      padding: 12px;
+      border-radius: 16px;
+      background: rgba(217, 122, 153, 0.16);
+      border: 1px solid rgba(217, 122, 153, 0.3);
+      margin-bottom: 12px;
+    }
+
+    .res-tile {
+      width: 32px;
+      height: 44px;
+      border-radius: 5px;
+      background: #fffdfb;
+      border: 1.5px solid #e7b5c6;
+      box-shadow: 0 3px 0 #e69eb7;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .res-tile.jin {
+      border: 2px solid var(--gold-400);
+      box-shadow: 0 3px 0 #d59c1d, 0 0 10px rgba(242, 193, 78, 0.55);
+    }
+
+    .res-tile canvas { width: 100%; height: 100%; display: block; }
+
+    .res-meld-gap { width: 8px; }
+
+    .score-rows {
+      background: rgba(255, 255, 255, 0.85);
+      border-radius: 14px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+
+    .score-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 4px 0;
+      border-bottom: 1px dashed rgba(216, 75, 122, 0.18);
+    }
+    .score-row:last-child { border-bottom: none; }
+    .score-row.total {
+      font-size: 16px;
+      font-weight: 900;
+      color: var(--pink-600);
+      padding-top: 8px;
+      margin-top: 4px;
+      border-top: 2px solid rgba(216, 75, 122, 0.25);
+    }
+
+    .standings-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+
+    .standing-pill {
+      background: rgba(255, 255, 255, 0.82);
+      border: 1px solid rgba(249, 155, 185, 0.45);
+      border-radius: 12px;
+      padding: 7px 6px;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .standing-pill .delta-pos { color: var(--mint-500); font-weight: 800; }
+    .standing-pill .delta-neg { color: #c43a5a; font-weight: 800; }
+
+    /* Error fallback */
+    #webgl-error {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: #ffe8ef;
+      z-index: 99;
+      padding: 24px;
+      text-align: center;
+    }
+
+    @media (max-width: 1080px) {
+      #hint-strip { display: none; }
+    }
+
+    @media (max-width: 720px) {
+      .feature-grid { grid-template-columns: 1fr; }
+      .seat-left, .seat-right { top: 36%; }
+      .top-right { gap: 4px; }
+      .tool-btn { height: 32px; padding: 0 9px; font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gl-canvas"></canvas>
+  <canvas id="fx-canvas"></canvas>
+
+  <div class="hud">
+    <!-- Top Left Status & Gold/Jin Card -->
+    <div class="top-left hud-interactive">
+      <div class="glass-pill brand-chip">
+        <div class="brand-title">🌸 Peony Mahjong <span style="font-size:11px;font-weight:700;color:#9b5b73;">福建</span></div>
+        <div class="brand-meta">
+          <span id="round-label">Round 1</span>
+          <span class="meta-dot"></span>
+          <span>Wall: <b id="wall-count">144</b></span>
+          <span class="meta-dot"></span>
+          <span>You: <b id="player-score">1000</b></span>
+        </div>
+      </div>
+
+      <div class="glass-pill jin-card" id="jin-card" style="display:none;">
+        <div class="jin-mini-tile"><canvas id="jin-canvas" width="68" height="92"></canvas></div>
+        <div class="jin-info">
+          <span class="jin-label">★ Gold Wildcard (金)</span>
+          <span class="jin-name" id="jin-name">—</span>
+          <span class="jin-sub">Substitutes any suit · Keep it!</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top Right Utility Buttons -->
+    <div class="top-right hud-interactive">
+      <button class="tool-btn" id="btn-room" title="Host or join a live room with friends (P2P)">🌐 Friends</button>
+      <button class="tool-btn" id="btn-diff" title="Cycle bot difficulty (Noob → Chinese Grandma)">🧋 Casual</button>
+      <button class="tool-btn" id="btn-hint" title="Highlight a suggested discard (Grandma's pick!)">✨ Hint</button>
+      <button class="tool-btn" id="btn-sort" title="Sort your hand neatly (S)">⇅ Sort</button>
+      <button class="tool-btn" id="btn-cam" title="Switch camera view">🎥 View</button>
+      <button class="tool-btn" id="btn-zoom-in" title="Zoom in (+)">＋</button>
+      <button class="tool-btn" id="btn-zoom-out" title="Zoom out (−)">－</button>
+      <button class="tool-btn" id="btn-chat" title="Toggle chat & live action log">💬 Chat<span class="unread-dot" id="chat-unread"></span></button>
+      <button class="tool-btn active" id="btn-labels" title="Show easy corner numbers on tiles">123</button>
+      <button class="tool-btn" id="btn-audio" title="Toggle sound effects">🔊 SFX</button>
+      <button class="tool-btn" id="btn-shuffle" title="Drop tiles into the auto table & deal a new round">♻ Shuffle</button>
+      <button class="tool-btn" id="btn-rules" title="Easy Fujian Mahjong Rules">? Rules</button>
+    </div>
+
+    <!-- Seat Badges -->
+    <div class="seat-badge seat-top" id="seat-badge-2">
+      <div class="seat-avatar">🌸</div>
+      <div class="seat-details">
+        <div class="seat-name">Lulu <span class="dealer-tag" id="dealer-2" style="display:none;">DEALER</span></div>
+        <div class="seat-stats"><span id="score-2">1000</span> pts · <span id="bonus-2">0</span>★</div>
+      </div>
+    </div>
+
+    <div class="seat-badge seat-left" id="seat-badge-3">
+      <div class="seat-avatar">🧋</div>
+      <div class="seat-details">
+        <div class="seat-name">Boba <span class="dealer-tag" id="dealer-3" style="display:none;">DEALER</span></div>
+        <div class="seat-stats"><span id="score-3">1000</span> pts · <span id="bonus-3">0</span>★</div>
+      </div>
+    </div>
+
+    <div class="seat-badge seat-right" id="seat-badge-1">
+      <div class="seat-avatar">🍑</div>
+      <div class="seat-details">
+        <div class="seat-name">Momo <span class="dealer-tag" id="dealer-1" style="display:none;">DEALER</span></div>
+        <div class="seat-stats"><span id="score-1">1000</span> pts · <span id="bonus-1">0</span>★</div>
+      </div>
+    </div>
+
+    <div class="seat-badge seat-bottom" id="seat-badge-0">
+      <div class="seat-avatar">🎀</div>
+      <div class="seat-details">
+        <div class="seat-name">You <span class="dealer-tag" id="dealer-0" style="display:none;">DEALER</span></div>
+        <div class="seat-stats"><span id="score-0">1000</span> pts · <span id="bonus-0">0</span>★</div>
+      </div>
+    </div>
+
+    <!-- Reaction Bubbles -->
+    <div class="bubble bubble-top" id="bubble-2"></div>
+    <div class="bubble bubble-left" id="bubble-3"></div>
+    <div class="bubble bubble-right" id="bubble-1"></div>
+    <div class="bubble bubble-bottom" id="bubble-0"></div>
+
+    <!-- Status Toast -->
+    <div id="status-toast"></div>
+
+    <!-- Ready / Tenpai Display -->
+    <div class="glass-pill hud-interactive" id="tenpai-bar">
+      <div class="tenpai-title">★ Ready! Waiting For</div>
+      <div class="tenpai-tiles" id="tenpai-tiles"></div>
+    </div>
+
+    <!-- Compact Chat + Action Log Panel -->
+    <div class="hud-interactive" id="chat-panel">
+      <div class="chat-head">
+        <div class="chat-tabs">
+          <button class="chat-tab active" data-ctab="all">All</button>
+          <button class="chat-tab" data-ctab="chat">Chat</button>
+          <button class="chat-tab" data-ctab="log">Log</button>
+        </div>
+        <button class="chat-close" id="btn-close-chat" title="Hide">×</button>
+      </div>
+      <div class="chat-feed" id="chat-feed"></div>
+      <form class="chat-form" id="chat-form" autocomplete="off">
+        <input id="chat-input" type="text" maxlength="160" placeholder="Say hi..." />
+        <button id="chat-send" type="submit">Send</button>
+      </form>
+    </div>
+
+    <!-- Action Bar -->
+    <div class="hud-interactive" id="action-bar"></div>
+
+    <!-- Tooltip -->
+    <div class="glass-pill" id="tile-tooltip"></div>
+
+    <!-- Micro Controls Hint -->
+    <div id="hint-strip">
+      Drag tile left/right to arrange · Drag forward or double-click to discard · Right-drag to tilt camera
+    </div>
+  </div>
+
+  <!-- Welcome Overlay -->
+  <div class="overlay show" id="welcome-overlay">
+    <div class="welcome-card">
+      <div class="welcome-kicker">3D Pink Automatic Table</div>
+      <h1>Peony Mahjong</h1>
+      <p>
+        Classic <b>Fujian (Fuzhou) 16-tile Mahjong</b> with a spinning automatic sorting table,
+        tactile pick-up-and-drag 3D tiles, auto flower replacements, and the thrilling <b>Gold (Jin)</b> wildcard!
+      </p>
+      <div class="feature-grid">
+        <div class="feature-item"><b>🌸 Auto-Sorting Table</b>Tiles drop into the center pit, shuffle, roll dice & rise as 4 stacked walls.</div>
+        <div class="feature-item"><b>✨ Gold Wildcard (金)</b>One tile flips as Gold — it fills in for any tile! Collect 3 for an instant win.</div>
+        <div class="feature-item"><b>🌺 Auto Bonus Replace</b>All Flowers, Seasons, Winds & Dragons automatically count as bonus points!</div>
+        <div class="feature-item"><b>🖐 Pick Up & Play</b>Drag tiles to reorder your hand, or toss them onto the pink felt to discard.</div>
+      </div>
+      <div class="diff-box">
+        <div class="diff-label">Bot Difficulty <span class="diff-desc" id="diff-desc">Balanced & friendly</span></div>
+        <div class="diff-picker" id="diff-picker">
+          <button class="diff-chip" data-diff="noob"><span>🌱</span>Noob</button>
+          <button class="diff-chip active" data-diff="casual"><span>🧋</span>Casual</button>
+          <button class="diff-chip" data-diff="auntie"><span>🌸</span>Auntie</button>
+          <button class="diff-chip" data-diff="grandma"><span>👵</span>Grandma</button>
+        </div>
+      </div>
+      <button class="primary-cta" id="btn-start">Play Solo vs Bots</button>
+      <div class="dual-cta">
+        <button class="secondary-cta" id="btn-welcome-mp">🌐 Play w/ Friends</button>
+        <button class="secondary-cta" id="btn-welcome-rules">? Quick Rules</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Friends P2P Lobby Overlay (PeerJS WebRTC, zero server!) -->
+  <div class="overlay" id="mp-overlay">
+    <div class="modal-card" style="width:min(470px,94vw);">
+      <div class="modal-header">
+        <h2>🌐 Play with Friends (P2P)</h2>
+        <button class="close-btn" id="btn-close-mp">×</button>
+      </div>
+
+      <div id="mp-setup-view">
+        <p style="font-size:12.5px;line-height:1.45;color:#6e374e;margin-bottom:12px;">
+          <b>No server needed!</b> Host a room from your browser and share the code or link. Empty seats automatically fill with bots.
+        </p>
+        <div class="mp-tabs">
+          <button class="mp-tab active" id="mp-tab-host">Host a Room</button>
+          <button class="mp-tab" id="mp-tab-join">Join a Room</button>
+        </div>
+
+        <div class="mp-field">
+          <label for="mp-name">Your Nickname</label>
+          <input class="mp-input" id="mp-name" type="text" maxlength="14" value="Host" placeholder="Enter your name" />
+        </div>
+
+        <div class="mp-field">
+          <label>Avatar</label>
+          <div class="avatar-row" id="mp-avatars">
+            <button class="av-chip active" data-av="🎀">🎀</button>
+            <button class="av-chip" data-av="🌸">🌸</button>
+            <button class="av-chip" data-av="🍑">🍑</button>
+            <button class="av-chip" data-av="🧋">🧋</button>
+            <button class="av-chip" data-av="🐼">🐼</button>
+            <button class="av-chip" data-av="👵">👵</button>
+          </div>
+        </div>
+
+        <div class="mp-field" id="mp-code-field" style="display:none;">
+          <label for="mp-join-code">Room Code</label>
+          <input class="mp-input" id="mp-join-code" type="text" maxlength="12" placeholder="e.g. PEONY-4821 or 4821" style="text-transform:uppercase;letter-spacing:1px;" />
+        </div>
+
+        <button class="primary-cta" id="btn-mp-go">Create Room</button>
+      </div>
+
+      <div id="mp-room-view" style="display:none;">
+        <div class="room-code-box">
+          <div>
+            <div style="font-size:10px;font-weight:800;color:#9c4c6a;letter-spacing:0.8px;text-transform:uppercase;">Room Code</div>
+            <div class="room-code-val" id="mp-room-code">PEONY-0000</div>
+          </div>
+          <button class="mini-btn" id="btn-mp-copy">Copy Invite Link</button>
+        </div>
+
+        <div class="seat-list" id="mp-seat-list"></div>
+
+        <div id="mp-host-controls">
+          <button class="primary-cta" id="btn-mp-start">Start Game (Deal Now!)</button>
+        </div>
+        <div id="mp-guest-controls" style="display:none;text-align:center;font-size:12.5px;font-weight:700;color:#6e374e;padding:10px;">
+          Waiting for the host to start the round...
+        </div>
+        <button class="secondary-cta" id="btn-mp-leave">Leave Room (Back to Solo)</button>
+      </div>
+
+      <div class="mp-status" id="mp-status"></div>
+    </div>
+  </div>
+
+  <!-- Rules Modal -->
+  <div class="overlay" id="rules-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Fujian Mahjong (Quick Guide)</h2>
+        <button class="close-btn" id="btn-close-rules">×</button>
+      </div>
+      <div class="rule-section">
+        <h3>1. The Goal (16-tile hand → 17 to win)</h3>
+        Build <b>5 sets + 1 pair</b> using the three suits:
+        <b>Characters (万)</b>, <b>Bamboo (条)</b>, and <b>Dots (筒)</b>.
+        A set is either a <b>Run / Chow</b> (e.g., 3-4-5 of same suit), a <b>Triplet / Pong</b> (3 identical), or a <b>Quad / Kong</b> (4 identical).
+      </div>
+      <div class="rule-section">
+        <h3>2. Auto Bonus Tiles (补花)</h3>
+        In Fujian (Fuzhou) style, <b>ALL Winds (东南西北), Dragons (中发白), Seasons & Flowers</b> are automatic bonus tiles! Whenever you draw one, it slides to your bonus area for <b>+1 or +2 points</b> and immediately draws a replacement tile.
+      </div>
+      <div class="rule-section">
+        <h3>3. The Gold Wildcard (金 / Jin)</h3>
+        After dealing, one suited tile flips up from the wall as the <b>Gold (Jin)</b> wildcard for the round (glows gold!).
+        <ul>
+          <li>It substitutes for <b>any</b> suited tile to complete your winning hand!</li>
+          <li><b>You cannot discard a Gold tile</b> (and can't use it in open Pong/Chow/Kong).</li>
+          <li>Holding all <b>3 Golds</b> on your turn lets you declare an instant win: <b>San Jin Dao (三金倒)!</b></li>
+        </ul>
+      </div>
+      <div class="rule-section">
+        <h3>4. Special Fujian Wins & Multipliers</h3>
+        <b>Normal Win (Ping Hu)</b> ×1 · <b>Self-Draw (Zi Mo)</b> ×2 ·
+        <b>Single Suit (Qing Yi Se)</b> ×4 · <b>3 Golds Instant (San Jin Dao)</b> ×8 ·
+        <b>Golden Sparrow (Jin Que — 2 Golds as pair)</b> ×10 ·
+        <b>Golden Dragon (Jin Long — 3 Golds as triplet)</b> ×16.
+      </div>
+      <div class="rule-section">
+        <h3>5. Controls</h3>
+        <b>Hover</b> to peek · <b>Drag left/right</b> to rearrange your hand ·
+        <b>Drag upward onto the felt</b> (or click twice) to discard ·
+        <b>Right-drag</b> (or hold background) to tilt the 3D camera ·
+        <b>S</b> to sort · <b>? Hint</b> button anytime!
+      </div>
+      <button class="primary-cta" id="btn-rules-ok">Got it — Let's Play!</button>
+    </div>
+  </div>
+
+  <!-- Round Result Overlay -->
+  <div class="overlay" id="result-overlay">
+    <div class="modal-card">
+      <div class="result-banner">
+        <div class="badge" id="result-badge">Winner</div>
+        <h2 id="result-title">You Won!</h2>
+        <div id="result-subtitle" style="font-size:13px;color:#6e374e;font-weight:700;margin-top:4px;"></div>
+      </div>
+      <div class="result-hand" id="result-hand"></div>
+      <div class="score-rows" id="result-scores"></div>
+      <div class="standings-row" id="result-standings"></div>
+      <button class="primary-cta" id="btn-next-round">Next Round · Auto Shuffle Table</button>
+    </div>
+  </div>
+
+  <div id="webgl-error">
+    <div class="welcome-card">
+      <h1>WebGL Unavailable</h1>
+      <p>Your browser couldn't start a 3D WebGL context. Please try a modern browser like Chrome, Edge, or Firefox with hardware acceleration enabled.</p>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
