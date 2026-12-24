@@ -3091,8 +3091,9 @@
     // Check non-dealers for Qiang Jin (first-turn win by taking in the flipped Jin tile as their 17th tile!)
     for (let off = 1; off <= 3; off++) {
       const s = (state.dealerSeat + off) % 4;
-      // Non-dealer Qiang Jin: may borrow flipped Jin indicator ONLY to complete a real hand, NOT San Jin Dao!
-      const qjWin = checkWinningHand(state.hands[s].concat([indicator]), state.melds[s], state.jinCode, true, true, false);
+      // Non-dealer Qiang Jin: allow San Jin Dao ONLY if they genuinely hold 3 natural Jins (not 2 + borrowed indicator)!
+      const ownJins = state.hands[s].filter(t => t.code === state.jinCode).length;
+      const qjWin = checkWinningHand(state.hands[s].concat([indicator]), state.melds[s], state.jinCode, true, true, ownJins >= 3);
       if (!qjWin) continue;
       state.activeSeat = s;
       updateRemainingWallUI();
