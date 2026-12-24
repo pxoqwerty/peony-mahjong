@@ -1432,8 +1432,8 @@
         </div>
 
         <div class="mp-field" id="mp-code-field" style="display:none;">
-          <label for="mp-join-code">Room Code</label>
-          <input class="mp-input" id="mp-join-code" type="text" maxlength="12" placeholder="e.g. PEONY-4821 or 4821" style="text-transform:uppercase;letter-spacing:1px;" />
+          <label for="mp-join-code">Room Code or Invite Link</label>
+          <input class="mp-input" id="mp-join-code" type="text" maxlength="200" placeholder="e.g. PEONY-4821 or paste link" style="letter-spacing:0.6px;" />
         </div>
 
         <button class="primary-cta" id="btn-mp-go">Create Room</button>
@@ -1460,6 +1460,17 @@
       </div>
 
       <div class="mp-status" id="mp-status"></div>
+
+      <details id="mp-diag-wrap" style="margin-top:8px;text-align:left;font-size:11px;color:#6e374e;">
+        <summary style="cursor:pointer;font-weight:700;color:#b2325f;user-select:none;">Relay server &amp; connection details</summary>
+        <div style="margin-top:6px;line-height:1.4;background:rgba(255,255,255,0.78);border:1px solid rgba(249,155,185,0.45);border-radius:10px;padding:7px 9px;">
+          <div style="margin-bottom:5px;">
+            <b>Cloudflare Relay (recommended for iPhone / Private Relay ON):</b> Paste your deployed Worker URL (<code>wss://...workers.dev</code>) once — it auto-saves and shares via Invite Link. Leave blank to fall back to PeerJS P2P.
+          </div>
+          <input class="mp-input" id="mp-relay-url" type="text" placeholder="wss://peony-mahjong-relay.<you>.workers.dev" style="width:100%;height:30px;font-size:11px;padding:0 8px;margin-bottom:6px;" />
+          <pre id="mp-diag-log" style="font-family:Consolas,monospace;font-size:10px;white-space:pre-wrap;word-break:break-word;max-height:92px;overflow-y:auto;background:#fff5f8;border-radius:6px;padding:5px;margin:0;color:#4b2032;"></pre>
+        </div>
+      </details>
     </div>
   </div>
 
