@@ -1178,14 +1178,22 @@
 
         void main() {
           vec3 N = normalize(vNorm);
-          vec3 L = normalize(vec3(0.28, 1.0, 0.45));
           vec3 V = normalize(uEyePos - vWorldPos);
-          vec3 H = normalize(L + V);
 
-          float diff = max(dot(N, L), 0.0);
+          // 3-point warm studio lighting (peach key + lavender fill + pearl rim)
+          vec3 Lkey = normalize(vec3(0.42, 0.96, 0.50));
+          vec3 Lfill = normalize(vec3(-0.68, 0.52, -0.32));
+          vec3 Lrim = normalize(vec3(-0.15, 0.62, -0.82));
+          vec3 Hkey = normalize(Lkey + V);
+          vec3 Hrim = normalize(Lrim + V);
+
+          float dKey = max(dot(N, Lkey), 0.0);
+          float dFill = max(dot(N, Lfill), 0.0);
           float hemi = 0.5 + 0.5 * N.y;
-          float spec = pow(max(dot(N, H), 0.0), vPart > 1.5 ? 58.0 : 42.0);
-          float fres = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+          float specPow = vPart > 1.5 ? 72.0 : 48.0;
+          float spec = pow(max(dot(N, Hkey), 0.0), specPow);
+          float specRim = pow(max(dot(N, Hrim), 0.0), 28.0) * 0.25;
+          float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
 
           vec3 baseCol;
           float alpha = 1.0;
@@ -1195,44 +1203,51 @@
             vec2 uv = uCellOffset + vUV * uCellSize;
             baseCol = texture2D(uTex, uv).rgb;
             if (uIsJin > 0.5) {
-              // Shimmering champagne-gold border for Gold/Jin wildcard!
+              // Animated diagonal metallic champagne-gold sheen on Gold/Jin wildcard!
               float edge = max(abs(vUV.x - 0.5), abs(vUV.y - 0.5));
-              float shim = 0.5 + 0.5 * sin(uTime * 4.5 + vUV.x * 7.0 + vUV.y * 5.0);
+              float sweep = 0.5 + 0.5 * sin(uTime * 3.8 - (vUV.x * 5.0 + vUV.y * 5.0));
+              float foil = smoothstep(0.68, 1.0, sweep);
               if (edge > 0.41) {
-                baseCol = mix(baseCol, vec3(0.98, 0.78, 0.22), 0.72 + 0.22 * shim);
+                baseCol = mix(baseCol, vec3(0.99, 0.78, 0.22), 0.78 + 0.20 * sweep);
+                baseCol += vec3(0.28, 0.20, 0.05) * foil;
               } else {
-                baseCol = mix(baseCol, vec3(1.0, 0.94, 0.70), 0.14 + 0.10 * shim);
+                baseCol = mix(baseCol, vec3(1.0, 0.94, 0.68), 0.12 + 0.12 * sweep);
               }
             }
           } else if (vPart > 1.5) {
-            // Glossy blush-pink acrylic back layer!
+            // Glossy blush-pink acrylic back layer with rich pearl sheen!
             vec2 uv = uBackOffset + vUV * uCellSize;
-            baseCol = vPart > 2.5 ? vec3(0.94, 0.56, 0.70) : texture2D(uTex, uv).rgb;
+            baseCol = vPart > 2.5 ? vec3(0.95, 0.58, 0.72) : texture2D(uTex, uv).rgb;
             if (uIsJin > 0.5 && vPart > 2.5) {
-              baseCol = mix(baseCol, vec3(0.96, 0.75, 0.26), 0.42);
+              baseCol = mix(baseCol, vec3(0.97, 0.76, 0.28), 0.46);
             }
           } else {
             // Warm ivory pearl body/sides
-            baseCol = vec3(1.0, 0.965, 0.945);
+            baseCol = vec3(1.0, 0.968, 0.948);
             if (uIsJin > 0.5) {
-              float shim = 0.5 + 0.5 * sin(uTime * 4.0);
-              baseCol = mix(baseCol, vec3(1.0, 0.87, 0.46), 0.45 + 0.18 * shim);
+              float shim = 0.5 + 0.5 * sin(uTime * 3.8);
+              baseCol = mix(baseCol, vec3(1.0, 0.87, 0.46), 0.48 + 0.18 * shim);
             }
           }
 
-          vec3 ambient = baseCol * mix(vec3(0.76, 0.63, 0.70), vec3(0.98, 0.95, 0.96), hemi);
-          vec3 col = ambient * 0.66 + baseCol * diff * 0.44 + vec3(1.0, 0.97, 0.98) * spec * (vPart > 1.5 ? 0.34 : 0.22);
-          col += vec3(1.0, 0.86, 0.92) * fres * 0.10;
+          vec3 ambient = baseCol * mix(vec3(0.75, 0.62, 0.72), vec3(1.0, 0.96, 0.97), hemi);
+          vec3 lit = ambient * 0.62
+            + baseCol * vec3(1.0, 0.965, 0.93) * dKey * 0.42
+            + baseCol * vec3(0.92, 0.86, 0.96) * dFill * 0.14;
+          vec3 col = lit
+            + vec3(1.0, 0.97, 0.95) * spec * (vPart > 1.5 ? 0.40 : 0.26)
+            + vec3(1.0, 0.89, 0.94) * (fres * 0.13 + specRim * (vPart > 1.5 ? 0.55 : 0.30));
 
           if (uGlow > 0.01) {
-            col = mix(col, vec3(1.0, 0.82, 0.90), uGlow * 0.28);
-            col += vec3(1.0, 0.70, 0.84) * fres * uGlow * 0.45;
+            col = mix(col, vec3(1.0, 0.80, 0.90), uGlow * 0.26);
+            col += vec3(1.0, 0.66, 0.84) * fres * uGlow * 0.48;
           }
           if (uHint > 0.01) {
             float p = 0.55 + 0.45 * sin(uTime * 6.5);
-            col = mix(col, vec3(0.32, 0.92, 0.74), uHint * 0.26 * p);
+            col = mix(col, vec3(0.28, 0.94, 0.74), uHint * 0.28 * p);
+            col += vec3(0.20, 0.90, 0.68) * fres * uHint * 0.35 * p;
           }
-          col *= (1.0 - uDim * 0.22);
+          col *= (1.0 - uDim * 0.24);
           gl_FragColor = vec4(col, alpha);
         }
       `;
@@ -1289,21 +1304,36 @@
           if (uSoftShadow > 0.5) {
             vec2 p = (vUV - 0.5) * 2.0;
             float d = length(p);
-            float a = smoothstep(1.0, 0.22, d) * uColor.a;
+            float a = smoothstep(1.0, 0.18, d) * uColor.a;
             gl_FragColor = vec4(uColor.rgb, a);
             return;
           }
           vec3 N = normalize(vNorm);
-          vec3 L = normalize(vec3(0.32, 1.0, 0.42));
           vec3 V = normalize(uEyePos - vWorldPos);
-          vec3 H = normalize(L + V);
-          float diff = max(dot(N, L), 0.0);
+          vec3 Lkey = normalize(vec3(0.40, 0.96, 0.48));
+          vec3 Lfill = normalize(vec3(-0.65, 0.52, -0.35));
+          vec3 H = normalize(Lkey + V);
+          float dKey = max(dot(N, Lkey), 0.0);
+          float dFill = max(dot(N, Lfill), 0.0);
           float hemi = 0.5 + 0.5 * N.y;
+          // Dual-lobe lacquer sheen (broad soft sheen + crisp clearcoat glint)
           float spec = pow(max(dot(N, H), 0.0), uSpecPow);
+          float clearcoat = pow(max(dot(N, H), 0.0), uSpecPow * 2.4) * 0.35;
+          float fres = pow(1.0 - max(dot(N, V), 0.0), 3.4);
           vec4 tex = uUseTex > 0.5 ? texture2D(uTex, vUV) : vec4(1.0);
           vec3 base = tex.rgb * uColor.rgb;
-          vec3 amb = base * mix(vec3(0.72, 0.58, 0.66), vec3(1.0, 0.96, 0.98), hemi);
-          vec3 col = amb * 0.62 + base * diff * 0.45 + vec3(1.0, 0.95, 0.97) * spec * uSpecAmp;
+          if (uUseTex > 0.5 && uSpecPow < 15.0) {
+            // Subtle sunlit radial pool on the velvet felt surface
+            float r = length(vUV - 0.5);
+            float pool = mix(1.07, 0.86, smoothstep(0.08, 0.68, r));
+            base *= pool;
+          }
+          vec3 amb = base * mix(vec3(0.72, 0.58, 0.68), vec3(1.0, 0.96, 0.98), hemi);
+          vec3 col = amb * 0.58
+            + base * vec3(1.0, 0.965, 0.93) * dKey * 0.44
+            + base * vec3(0.92, 0.86, 0.96) * dFill * 0.13
+            + vec3(1.0, 0.96, 0.97) * (spec + clearcoat) * uSpecAmp
+            + vec3(1.0, 0.88, 0.94) * fres * (uSpecAmp * 0.18);
           gl_FragColor = vec4(col, tex.a * uColor.a);
         }
       `;
@@ -1591,20 +1621,20 @@
       gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
     }
 
-    render(state, timeSec) {
+    render(state, timeSec, dt = 0.016) {
       const gl = this.gl;
-      this.resize();
 
-      // Smooth camera interpolation + gentle idle sway on welcome screen
+      // Frame-rate independent smooth camera interpolation (consistent across 60Hz, 120Hz ProMotion, 144Hz!)
+      const camEase = 1 - Math.exp(-9.0 * dt);
       let yawGoal = this.targetYaw;
       if (state.phase === 'welcome') {
-        yawGoal += Math.sin(timeSec * 0.25) * 0.20;
+        yawGoal += Math.sin(timeSec * 0.25) * 0.18;
       }
-      this.camYaw = lerp(this.camYaw, yawGoal, 0.10);
-      this.camPitch = lerp(this.camPitch, this.targetPitch, 0.10);
-      this.camDist = lerp(this.camDist, this.targetDist, 0.10);
+      this.camYaw = lerp(this.camYaw, yawGoal, camEase);
+      this.camPitch = lerp(this.camPitch, this.targetPitch, camEase);
+      this.camDist = lerp(this.camDist, this.targetDist, camEase);
       for (let i = 0; i < 3; i++) {
-        this.camTarget[i] = lerp(this.camTarget[i], this.targetCenter[i], 0.10);
+        this.camTarget[i] = lerp(this.camTarget[i], this.targetCenter[i], camEase);
       }
 
       const eye = this.getEyePos();
@@ -1723,22 +1753,52 @@
         gl.depthMask(true);
       }
 
-      // Soft contact shadows underneath all visible tiles on the table!
+      // Pulsing pink-gold spotlight halo under the newest discarded tile so it's impossible to miss!
+      if (state.lastDiscardTile && state.lastDiscardTile.visible && state.lastDiscardTile.zone === 'discard') {
+        const ld = state.lastDiscardTile;
+        const p = 0.65 + 0.35 * Math.sin(timeSec * 5.8);
+        const hs = 1.0 + 0.10 * Math.sin(timeSec * 5.8);
+        gl.depthMask(false);
+        this._drawSolid(
+          this.planeMesh,
+          [ld.pos[0], 0.022, ld.pos[2]],
+          0, ld.rot[1], 0,
+          1.22 * hs, 1, 1.48 * hs,
+          [1.0, 0.42, 0.68, 0.46 * p],
+          null, 1, 0, true
+        );
+        gl.depthMask(true);
+      }
+
+      // Batched soft contact shadows: bind planeMesh & shadow uniforms ONCE (much faster on mobile!)
       gl.depthMask(false);
+      const sL = this.solidLocs;
+      const pm = this.planeMesh;
+      gl.bindBuffer(gl.ARRAY_BUFFER, pm.vbo);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pm.ibo);
+      gl.enableVertexAttribArray(sL.aPos);
+      gl.vertexAttribPointer(sL.aPos, 3, gl.FLOAT, false, pm.stride, 0);
+      gl.enableVertexAttribArray(sL.aNorm);
+      gl.vertexAttribPointer(sL.aNorm, 3, gl.FLOAT, false, pm.stride, 12);
+      gl.enableVertexAttribArray(sL.aUV);
+      gl.vertexAttribPointer(sL.aUV, 2, gl.FLOAT, false, pm.stride, 24);
+      gl.uniform1f(sL.uUseTex, 0.0);
+      gl.uniform1f(sL.uSoftShadow, 1.0);
+      const shPos = [0, 0.012, 0];
       for (let i = 0; i < state.tiles.length; i++) {
         const t = state.tiles[i];
         if (!t.visible || t.pos[1] < -0.55) continue;
+        // Skip duplicate ground shadow for top-tier wall tiles sitting directly on bottom-tier tiles
+        if (t.zone === 'wall' && t.pos[1] > 0.45) continue;
         const h = Math.max(0, t.pos[1]);
         const s = t.scale * (1.0 + h * 0.14);
-        const alpha = clamp(0.32 - h * 0.045, 0.08, 0.32);
-        this._drawSolid(
-          this.planeMesh,
-          [t.pos[0] + h * 0.08, 0.012, t.pos[2] + h * 0.10],
-          0, t.rot[1], 0,
-          1.22 * s, 1, 1.38 * s,
-          [0.36, 0.10, 0.21, alpha],
-          null, 1, 0, true
-        );
+        const alpha = clamp(0.30 - h * 0.042, 0.07, 0.30);
+        shPos[0] = t.pos[0] + h * 0.09;
+        shPos[2] = t.pos[2] + h * 0.11;
+        M4.fromTRS(this.modelMat, shPos, 0, t.rot[1], 0, 1.24 * s, 1, 1.40 * s);
+        gl.uniformMatrix4fv(sL.uModel, false, this.modelMat);
+        gl.uniform4f(sL.uColor, 0.34, 0.09, 0.19, alpha);
+        gl.drawElements(gl.TRIANGLES, pm.count, gl.UNSIGNED_SHORT, 0);
       }
       gl.depthMask(true);
 
@@ -1805,6 +1865,7 @@
       this.canvas = canvas;
       this.ctx = canvas.getContext('2d');
       this.particles = [];
+      this._dirty = false;
       this.resize();
       window.addEventListener('resize', () => this.resize());
     }
@@ -1836,8 +1897,15 @@
     }
 
     updateAndDraw(dt) {
-      if (this.particles.length === 0) return;
       const ctx = this.ctx;
+      if (this.particles.length === 0) {
+        if (this._dirty) {
+          ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+          this._dirty = false;
+        }
+        return;
+      }
+      this._dirty = true;
       ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
@@ -2753,6 +2821,7 @@
     return (net.seats[real] && net.seats[real].avatar) || DEFAULT_AVATARS[visualSeat];
   }
 
+  const lastSeatDomKey = ['', '', '', ''];
   function updateRemainingWallUI() {
     const left = net.role === 'guest'
       ? Math.max(0, net.guestWallLeft)
@@ -2762,12 +2831,19 @@
     document.getElementById('player-score').textContent = String(state.scores[0]);
     for (let s = 0; s < 4; s++) {
       const badge = document.getElementById(`seat-badge-${s}`);
-      const nameEl = badge.querySelector('.seat-name');
-      const avEl = badge.querySelector('.seat-avatar');
-      if (avEl) avEl.textContent = seatDisplayAvatar(s);
-      if (nameEl) {
-        const tagHtml = `<span class="dealer-tag" id="dealer-${s}" style="display:${s === state.dealerSeat ? 'inline-block' : 'none'};">DEALER</span>`;
-        nameEl.innerHTML = `${escapeHtml(seatDisplayName(s))} ${tagHtml}`;
+      const dispName = seatDisplayName(s);
+      const dispAv = seatDisplayAvatar(s);
+      const isDealer = s === state.dealerSeat;
+      const domKey = `${dispName}|${dispAv}|${isDealer}`;
+      if (lastSeatDomKey[s] !== domKey) {
+        lastSeatDomKey[s] = domKey;
+        const nameEl = badge.querySelector('.seat-name');
+        const avEl = badge.querySelector('.seat-avatar');
+        if (avEl) avEl.textContent = dispAv;
+        if (nameEl) {
+          const tagHtml = `<span class="dealer-tag" id="dealer-${s}" style="display:${isDealer ? 'inline-block' : 'none'};">DEALER</span>`;
+          nameEl.innerHTML = `${escapeHtml(dispName)} ${tagHtml}`;
+        }
       }
       document.getElementById(`score-${s}`).textContent = String(state.scores[s]);
       const bPts = state.bonuses[s].reduce((acc, t) => acc + bonusPointsForTile(t.suit), 0);
@@ -2925,6 +3001,7 @@
     state.tiles.forEach((t, i) => {
       t.isSelected = false; t.isHovered = false; t.isHinted = false;
       t.isLastDiscard = false; t.showJinGlow = false; t.dimAmt = 0;
+      t.phys = null; t.wobble = 0; t.wobbleVel = 0; t.shakeT = 0; t.concealed = false;
       const delay = isFirstStart ? 0 : (i % 12) * 0.015;
       setTimeout(() => {
         if (token !== roundRunToken) return;
@@ -4306,7 +4383,7 @@
     if (net.role === 'guest') net.guestMyHandIds = state.hands[0].map(x => x.id);
     // Charming left-to-right stereo porcelain cascade!
     state.hands[0].forEach((tile, i) => {
-      tile.wobbleVel += 2.2;
+      tile.wobbleVel = clamp(tile.wobbleVel + 2.2, -5, 5);
       if (i % 4 === 0) {
         setTimeout(() => sfx.playClack(1.12 + i * 0.025, 0.24, -0.55 + (i / 16) * 1.1, 0.58), i * 18);
       }
@@ -4674,6 +4751,8 @@
       this.role = 'solo';
       this.mySeat = 0;
       this.roomCode = '';
+      this.guestMyHandIds = [];
+      prevGuestLastDiscardId = -1;
       this.seats = [
         { isHuman: true, name: 'You', avatar: '🎀', peerId: 'HOST' },
         { isHuman: false, name: 'Momo', avatar: '🍑', peerId: null },
@@ -4706,8 +4785,8 @@
     }
   }
 
-  // Paste your deployed Cloudflare Worker URL here once deployed so everyone uses wss:// automatically!
-  const DEFAULT_RELAY_URL = '';
+  // Default Cloudflare Workers Durable Object wss:// relay (works with iPhone Safari & iCloud Private Relay ON!)
+  const DEFAULT_RELAY_URL = 'wss://peony-mahjong-relay.nuggychan.workers.dev';
 
   function normalizeRelayUrl(raw) {
     let s = String(raw || '').trim().replace(/\/+$/, '');
@@ -5392,6 +5471,7 @@
       state.dealerSeat = toVisualSeat(msg.dealerSeat);
       net.seats = msg.seats;
       net.guestMyHandIds = [];
+      prevGuestLastDiscardId = -1;
       state.hands = [[], [], [], []];
       state.bonuses = [[], [], [], []];
       state.melds = [[], [], [], []];
@@ -5403,6 +5483,7 @@
       await animateVal('lidOpen', 1.0, 0.35);
       state.tiles.forEach(t => {
         t.visible = true; t.showJinGlow = false; t.isSelected = false; t.isHovered = false; t.isHinted = false; t.isLastDiscard = false;
+        t.phys = null; t.wobble = 0; t.wobbleVel = 0; t.shakeT = 0; t.concealed = false;
         launchArc(t, [(Math.random() - 0.5) * 1.9, -1.65, (Math.random() - 0.5) * 1.9], [Math.random() * 5, Math.random() * 5, Math.random() * 5], 0.65, 0.4, 0.9);
       });
       sfx.startShuffleMachine();
@@ -5487,6 +5568,7 @@
     computeSeatLayouts(true);
   }
 
+  let prevGuestLastDiscardId = -1;
   function applyGuestSync(snap) {
     net.seats = snap.seats;
     net.guestWallLeft = snap.wallRemaining;
@@ -5587,10 +5669,21 @@
 
     if (snap.sfxEvent === 'discard' && state.lastDiscardTile) {
       const dt = state.lastDiscardTile;
-      sfx.playDiscard(sfx.panFromX(dt.targetPos[0]), 0.95);
+      if (dt.id !== prevGuestLastDiscardId) {
+        prevGuestLastDiscardId = dt.id;
+        // Launch animated ballistic throw from discarder's side rack on Guest too!
+        const vsDisc = toVisualSeat(snap.lastDiscardSeat);
+        const startPts = [[0, 0.72, 8.8], [8.4, 0.45, 0], [0, 0.45, -8.4], [-8.4, 0.45, 0]];
+        const sp = startPts[vsDisc] || startPts[0];
+        if (vsDisc !== 0) dt.pos = [...sp];
+        computeSeatLayouts(snap.revealHands);
+        launchThrow(dt, dt.targetPos, dt.targetRot, dt.targetScale, 0.95);
+        sfx.playPick(sfx.panFromX(sp[0]));
+      }
     } else if (snap.sfxEvent === 'discard') {
       sfx.playDiscard(0, 0.9);
     }
+    if (snap.sfxEvent === 'flower') sfx.playFlower();
     if (snap.sfxEvent === 'meld') sfx.playMeld();
     if (snap.sfxEvent === 'jin') sfx.playJinReveal();
     if (snap.bubble) showBubble(toVisualSeat(snap.bubble.seat), snap.bubble.text, snap.bubble.gold, 1300);
@@ -5790,7 +5883,8 @@
     });
 
     // Update all 144 tile springs, Tier-1 ballistic throws, wobble & Gold shake!
-    const follow = clamp(dt * 12.5, 0, 1);
+    // Exponential damping makes motion identical across 60Hz, 120Hz ProMotion & 144Hz displays!
+    const follow = 1 - Math.exp(-13.5 * dt);
     for (let i = 0; i < state.tiles.length; i++) {
       const t = state.tiles[i];
 
@@ -5886,7 +5980,7 @@
       state.jinIndicator.pos[1] = state.jinIndicator.targetPos[1] + Math.sin(tSec * 3.0) * 0.05;
     }
 
-    renderer.render(state, tSec);
+    renderer.render(state, tSec, dt);
     fx.updateAndDraw(dt);
     requestAnimationFrame(frame);
   }
