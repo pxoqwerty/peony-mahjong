@@ -1621,8 +1621,56 @@
       gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
     }
 
+    getFov() {
+      const aspect = this.aspect || 1;
+      return aspect < 1.25 ? clamp(0.84 + (1.25 - aspect) * 0.48, 0.84, 1.22) : 0.72;
+    }
+
+    getMinZoomDist(handHalfW = 8.0) {
+      const aspect = this.aspect || 1;
+      const fov = this.getFov();
+      const pitch = this.targetPitch;
+      const tz = this.targetCenter[2];
+      const zHand = 8.95;
+      const yHand = 0.72;
+      const tanHalfH = Math.tan(fov * 0.5) * aspect;
+      const neededDepth = handHalfW / (tanHalfH * 0.93);
+      const minD = neededDepth - (tz - zHand) * Math.cos(pitch) + yHand * Math.sin(pitch);
+      return clamp(minD, 14.5, 34.0);
+    }
+
+    clampZoomDist(dist) {
+      const pHand = (typeof state !== 'undefined' && state && state.hands && state.hands[0]) ? state.hands[0] : null;
+      const halfW = pHand && pHand.length > 0 ? Math.max(7.2, getPlayerHandMetrics().totalW * 0.5 + 0.35) : 8.0;
+      const minD = this.getMinZoomDist(halfW);
+      const maxD = Math.max(30.0, minD + 4.0);
+      return clamp(dist, minD, maxD);
+    }
+
+    _syncActionBarBottom() {
+      const bar = document.getElementById('action-bar');
+      if (!bar || !bar.classList.contains('show')) return;
+      const vh = this.height || window.innerHeight || 800;
+      // Project top-front center of standing hand [0, 1.32, 8.70] into screen coords
+      const vp = this.vpMat;
+      const x = 0, y = 1.32, z = 8.70;
+      const cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
+      const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+      if (!(cw > 0.01)) return;
+      const sy = (1 - ((cy / cw) * 0.5 + 0.5)) * vh;
+      const handTopBottomPx = vh - sy;
+      const nextBottom = Math.round(clamp(handTopBottomPx + 24, 150, vh * 0.44));
+      if (this._lastActionBarBottom !== nextBottom) {
+        this._lastActionBarBottom = nextBottom;
+        bar.style.bottom = `${nextBottom}px`;
+      }
+    }
+
     render(state, timeSec, dt = 0.016) {
       const gl = this.gl;
+
+      // Enforce hand-safe zoom bounds dynamically on resize / narrow panes
+      this.targetDist = this.clampZoomDist(this.targetDist);
 
       // Frame-rate independent smooth camera interpolation (consistent across 60Hz, 120Hz ProMotion, 144Hz!)
       const camEase = 1 - Math.exp(-9.0 * dt);
@@ -1644,12 +1692,15 @@
       const rz = rumble ? (Math.random() - 0.5) * 0.08 * rumble : 0;
 
       const aspect = this.aspect || 1;
-      // Gently widen FOV slightly on narrow portrait screens so all 16 tiles always fit!
-      const fov = aspect < 1.25 ? clamp(0.84 + (1.25 - aspect) * 0.45, 0.84, 1.15) : 0.72;
+      // Gently widen FOV on narrow portrait screens so all 17 tiles can fit cleanly!
+      const fov = this.getFov();
       M4.perspective(this.projMat, fov, aspect, 0.5, 120);
       M4.lookAt(this.viewMat, eye, [this.camTarget[0] + rx, this.camTarget[1], this.camTarget[2] + rz], [0, 1, 0]);
       M4.multiply(this.vpMat, this.projMat, this.viewMat);
       M4.invert(this.invVpMat, this.vpMat);
+
+      // Keep action bar floating cleanly above the player's standing hand on every screen size & zoom!
+      this._syncActionBarBottom();
 
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -2201,7 +2252,7 @@
       thinkMin: 420, thinkMax: 660,
       pongChance: 0.65, chowChance: 0.40, kongChance: 0.80,
       noise: 6,
-      quips: ['Hmm~', 'Good luck!', 'Ooh!', 'Your turn!'],
+      quips: ['Hmm~', 'Good luck!', 'Ooh!', 'Let me think~'],
     },
     auntie: {
       label: 'Auntie',
@@ -2737,25 +2788,31 @@
       }
     }
 
-    // --- Bonus / Flower / Honor Tiles (face-up neat tray along left side of each seat!) ---
+    // --- Bonus / Flower / Honor Tiles (face-up neat tray clear of walls & standing hands!) ---
     for (let s = 0; s < SEAT_COUNT; s++) {
-      const bs = s === 0 ? 0.58 : 0.52;
-      const bStepX = 0.54;
-      const bStepZ = 0.70;
+      const bs = s === 0 ? 0.52 : 0.50;
+      const bStepX = 0.49;
+      const bStepZ = 0.64;
       state.bonuses[s].forEach((t, idx) => {
-        const col = idx % 8;
-        const row = Math.floor(idx / 8);
         if (s === 0) {
-          t.targetPos = [-7.25 + col * bStepX, 0.17, 7.62 - row * bStepZ];
+          const col = idx % 10;
+          const row = Math.floor(idx / 10);
+          t.targetPos = [-7.52 + col * bStepX, 0.17, 6.90 + row * 0.64];
           t.targetRot = [-Math.PI / 2, 0, 0];
         } else if (s === 1) {
-          t.targetPos = [7.35 - row * bStepZ, 0.16, 4.95 - col * 0.50];
+          const col = idx % 8;
+          const row = Math.floor(idx / 8);
+          t.targetPos = [7.80 - row * bStepZ, 0.16, 4.80 - col * 0.46];
           t.targetRot = [-Math.PI / 2, Math.PI / 2, 0];
         } else if (s === 2) {
-          t.targetPos = [4.95 - col * 0.50, 0.16, -7.35 + row * bStepZ];
+          const col = idx % 8;
+          const row = Math.floor(idx / 8);
+          t.targetPos = [4.80 - col * 0.46, 0.16, -7.80 + row * bStepZ];
           t.targetRot = [-Math.PI / 2, Math.PI, 0];
         } else {
-          t.targetPos = [-7.35 + row * bStepZ, 0.16, -4.95 + col * 0.50];
+          const col = idx % 8;
+          const row = Math.floor(idx / 8);
+          t.targetPos = [-7.80 + row * bStepZ, 0.16, -4.80 + col * 0.46];
           t.targetRot = [-Math.PI / 2, -Math.PI / 2, 0];
         }
         t.targetScale = bs;
@@ -4340,7 +4397,7 @@
 
   glCanvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    renderer.targetDist = clamp(renderer.targetDist + e.deltaY * 0.018, 14.5, 30.0);
+    renderer.targetDist = renderer.clampZoomDist(renderer.targetDist + e.deltaY * 0.018);
   }, { passive: false });
 
   glCanvas.addEventListener('pointercancel', () => {
@@ -4411,10 +4468,10 @@
   });
 
   document.getElementById('btn-zoom-in').addEventListener('click', () => {
-    renderer.targetDist = clamp(renderer.targetDist - 2.4, 14.5, 30.0);
+    renderer.targetDist = renderer.clampZoomDist(renderer.targetDist - 2.4);
   });
   document.getElementById('btn-zoom-out').addEventListener('click', () => {
-    renderer.targetDist = clamp(renderer.targetDist + 2.4, 14.5, 30.0);
+    renderer.targetDist = renderer.clampZoomDist(renderer.targetDist + 2.4);
   });
 
   document.getElementById('btn-labels').addEventListener('click', (e) => {
@@ -4578,9 +4635,9 @@
     } else if (e.key === 'h' || e.key === 'H') {
       document.getElementById('btn-hint').click();
     } else if (e.key === '+' || e.key === '=') {
-      renderer.targetDist = clamp(renderer.targetDist - 2.0, 14.5, 30.0);
+      renderer.targetDist = renderer.clampZoomDist(renderer.targetDist - 2.0);
     } else if (e.key === '-' || e.key === '_') {
-      renderer.targetDist = clamp(renderer.targetDist + 2.0, 14.5, 30.0);
+      renderer.targetDist = renderer.clampZoomDist(renderer.targetDist + 2.0);
     }
   });
 
