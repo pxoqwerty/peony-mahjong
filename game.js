@@ -4785,8 +4785,8 @@
     }
   }
 
-  // Paste your deployed Cloudflare Worker URL here once deployed so everyone uses wss:// automatically!
-  const DEFAULT_RELAY_URL = '';
+  // Default Cloudflare Workers Durable Object wss:// relay (works with iPhone Safari & iCloud Private Relay ON!)
+  const DEFAULT_RELAY_URL = 'wss://peony-mahjong-relay.nuggychan.workers.dev';
 
   function normalizeRelayUrl(raw) {
     let s = String(raw || '').trim().replace(/\/+$/, '');
