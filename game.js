@@ -3364,11 +3364,18 @@
   // 10. TURN LOOP, ACTIONS (Chow / Pong / Kong / Win), & AI
   // =========================================================================
 
+  let pendingLocalClaimResolve = null;
+
   function hideActionBar() {
     const bar = document.getElementById('action-bar');
     bar.classList.remove('show');
     bar.innerHTML = '';
     state.pendingPlayerAction = null;
+    if (pendingLocalClaimResolve) {
+      const fn = pendingLocalClaimResolve;
+      pendingLocalClaimResolve = null;
+      fn(null);
+    }
   }
 
   async function drawTileAndStartTurn(seat) {
@@ -3684,174 +3691,194 @@
     await checkClaimsAfterDiscard(seat, tile);
   }
 
-  async function checkClaimsAfterDiscard(discarder, tile) {
-    if (state.phase !== 'play') return;
-
-    // 1. Check Win claims (Hu) from all other seats (CCW priority)
-    for (let off = 1; off <= 3; off++) {
-      const s = (discarder + off) % 4;
-      const winRes = checkWinningHand(state.hands[s].concat([tile]), state.melds[s], state.jinCode, false, false);
-      if (winRes) {
-        if (s === 0) {
-          const canKong = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).length === 3;
-          const canPong = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).length >= 2;
-          const chows = ((discarder + 1) % 4 === 0) ? getChowCombos(state.hands[0], tile, state.jinCode) : [];
-          showClaimActionBar(tile, discarder, winRes, canKong, canPong, chows);
-          return;
-        } else if (net.isRemoteHuman(s)) {
-          const canKong = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).length === 3;
-          const canPong = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).length >= 2;
-          const chows = ((discarder + 1) % 4 === s) ? getChowCombos(state.hands[s], tile, state.jinCode) : [];
-          const prompt = {
-            kind: 'claim',
-            discarder,
-            tileCode: tile.code,
-            win: { title: winRes.title, titleCN: winRes.titleCN },
-            canKong,
-            canPong,
-            chows: chows.map((c, idx) => ({ idx, ranks: c.ranks, codes: c.codes })),
-          };
-          state.activeSeat = s;
-          updateRemainingWallUI();
-          net.broadcastSync(null, null, `Waiting for ${net.seats[s].name}...`);
-          showToast(`Waiting for ${net.seats[s].name}...`, 0);
-          const resp = await net.awaitRemoteAction(s, prompt, false);
-          if (state.phase !== 'play') return;
-          if (resp && resp.kind === 'win') { await declareWin(s, winRes, tile, discarder); return; }
-          if (resp && resp.kind === 'kong' && canKong) {
-            const m = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 3);
-            await executeClaim(s, 'kong', tile, discarder, m); return;
-          }
-          if (resp && resp.kind === 'pong' && canPong) {
-            const m = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 2);
-            await executeClaim(s, 'pong', tile, discarder, m); return;
-          }
-          if (resp && resp.kind === 'chow' && chows[resp.chowIdx]) {
-            await executeClaim(s, 'chow', tile, discarder, chows[resp.chowIdx].pair); return;
-          }
-        } else {
-          await sleep(380);
-          await declareWin(s, winRes, tile, discarder);
-          return;
-        }
-      }
+  async function promptSeatForClaim(seat, tile, discarder, opt, includeWin) {
+    const winRes = includeWin ? opt.winRes : null;
+    if (seat === 0) {
+      return awaitLocalClaimPrompt(tile, discarder, winRes, opt.canKong, opt.canPong, opt.chows);
     }
+    const prompt = {
+      kind: 'claim',
+      discarder,
+      tileCode: tile.code,
+      win: winRes ? { title: winRes.title, titleCN: winRes.titleCN } : null,
+      canKong: opt.canKong,
+      canPong: opt.canPong,
+      chows: opt.chows.map((c, idx) => ({ idx, ranks: c.ranks, codes: c.codes })),
+    };
+    state.activeSeat = seat;
+    updateRemainingWallUI();
+    net.broadcastSync(null, null, `Waiting for ${net.seats[seat].name}...`);
+    showToast(`Waiting for ${net.seats[seat].name}...`, 0);
+    return net.awaitRemoteAction(seat, prompt, false);
+  }
 
-    // 2. Gather Kong / Pong / Chow opportunities
-    let aiClaim = null;
+  function awaitLocalClaimPrompt(tile, discarder, winRes, canKong, canPong, chows) {
+    return new Promise((resolve) => {
+      pendingLocalClaimResolve = resolve;
+      showClaimActionBar(tile, discarder, winRes, canKong, canPong, chows, resolve);
+    });
+  }
+
+  // Authoritative 3-tier Mahjong claim priority: Win (Hu) > Kong/Pong (Gang/Peng) > Chow (Chi).
+  async function resolveDiscardClaims(discarder, tile) {
+    const token = roundRunToken;
+    const nextSeat = (discarder + 1) % 4;
+    const opts = [];
     for (let off = 1; off <= 3; off++) {
       const s = (discarder + off) % 4;
       const match = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode);
-      const canKong = match.length === 3;
-      const canPong = match.length >= 2;
-      const chows = ((discarder + 1) % 4 === s) ? getChowCombos(state.hands[s], tile, state.jinCode) : [];
+      opts.push({
+        s,
+        off,
+        winRes: checkWinningHand(state.hands[s].concat([tile]), state.melds[s], state.jinCode, false, false),
+        match,
+        canKong: match.length === 3,
+        canPong: match.length >= 2,
+        chows: (s === nextSeat) ? getChowCombos(state.hands[s], tile, state.jinCode) : [],
+      });
+    }
 
-      if (s === 0 && (canKong || canPong || chows.length > 0)) {
-        showClaimActionBar(tile, discarder, null, canKong, canPong, chows);
+    const responded = new Set();
+    const deferred = {}; // seat -> lower-tier claim chosen while passing a higher-tier offer
+    const guardActive = () => token === roundRunToken && state.phase === 'play';
+
+    // Tier 1: Win claims (Hu) in CCW order from discarder
+    for (const o of opts) {
+      if (!o.winRes) continue;
+      if (o.s === 0 || net.isRemoteHuman(o.s)) {
+        const resp = await promptSeatForClaim(o.s, tile, discarder, o, true);
+        if (!guardActive()) return;
+        responded.add(o.s);
+        if (resp && resp.kind === 'win') {
+          await declareWin(o.s, o.winRes, tile, discarder);
+          return;
+        }
+        if (resp && (resp.kind === 'kong' || resp.kind === 'pong' || resp.kind === 'chow')) {
+          deferred[o.s] = resp;
+        }
+      } else {
+        await sleep(380);
+        if (!guardActive()) return;
+        await declareWin(o.s, o.winRes, tile, discarder);
         return;
       }
+    }
 
-      if (net.isRemoteHuman(s) && (canKong || canPong || chows.length > 0)) {
-        const prompt = {
-          kind: 'claim',
-          discarder,
-          tileCode: tile.code,
-          win: null,
-          canKong,
-          canPong,
-          chows: chows.map((c, idx) => ({ idx, ranks: c.ranks, codes: c.codes })),
-        };
-        state.activeSeat = s;
-        updateRemainingWallUI();
-        net.broadcastSync(null, null, `Waiting for ${net.seats[s].name}...`);
-        showToast(`Waiting for ${net.seats[s].name}...`, 0);
-        const resp = await net.awaitRemoteAction(s, prompt, false);
-        if (state.phase !== 'play') return;
-        if (resp && resp.kind === 'kong' && canKong) {
-          await executeClaim(s, 'kong', tile, discarder, match.slice(0, 3)); return;
+    // Tier 2: Kong (Gang) / Pong (Peng) — strictly takes precedence over Chow (Chi)!
+    for (const o of opts) {
+      if (!o.canKong && !o.canPong) continue;
+      const prev = deferred[o.s];
+      if (prev && prev.kind === 'kong' && o.canKong) {
+        if (deferred[nextSeat] && deferred[nextSeat].kind === 'chow' && nextSeat !== o.s) {
+          showToast(`${seatDisplayName(o.s)}'s Kong takes priority over Chow!`, 1800);
         }
-        if (resp && resp.kind === 'pong' && canPong) {
-          await executeClaim(s, 'pong', tile, discarder, match.slice(0, 2)); return;
-        }
-        if (resp && resp.kind === 'chow' && chows[resp.chowIdx]) {
-          await executeClaim(s, 'chow', tile, discarder, chows[resp.chowIdx].pair); return;
-        }
-        continue;
+        await executeClaim(o.s, 'kong', tile, discarder, o.match.slice(0, 3));
+        return;
       }
+      if (prev && prev.kind === 'pong' && o.canPong) {
+        if (deferred[nextSeat] && deferred[nextSeat].kind === 'chow' && nextSeat !== o.s) {
+          showToast(`${seatDisplayName(o.s)}'s Pong takes priority over Chow!`, 1800);
+        }
+        await executeClaim(o.s, 'pong', tile, discarder, o.match.slice(0, 2));
+        return;
+      }
+      if (responded.has(o.s)) continue;
 
-      if (s !== 0 && !net.isRemoteHuman(s)) {
-        if (canKong && !aiClaim && shouldAIClaim(state.hands[s], state.melds[s], 'kong', tile, null, state.jinCode, state.botDifficulty)) {
-          aiClaim = { s, type: 'kong', tiles: match };
-        } else if (canPong && !aiClaim && shouldAIClaim(state.hands[s], state.melds[s], 'pong', tile, null, state.jinCode, state.botDifficulty)) {
-          aiClaim = { s, type: 'pong', tiles: match.slice(0, 2) };
-        } else if (chows.length > 0 && !aiClaim && shouldAIClaim(state.hands[s], state.melds[s], 'chow', tile, chows[0].pair, state.jinCode, state.botDifficulty)) {
-          aiClaim = { s, type: 'chow', combo: chows[0] };
+      if (o.s === 0 || net.isRemoteHuman(o.s)) {
+        const resp = await promptSeatForClaim(o.s, tile, discarder, o, false);
+        if (!guardActive()) return;
+        responded.add(o.s);
+        if (resp && resp.kind === 'kong' && o.canKong) {
+          if (deferred[nextSeat] && deferred[nextSeat].kind === 'chow' && nextSeat !== o.s) {
+            showToast(`${seatDisplayName(o.s)}'s Kong takes priority over Chow!`, 1800);
+          }
+          await executeClaim(o.s, 'kong', tile, discarder, o.match.slice(0, 3));
+          return;
+        }
+        if (resp && resp.kind === 'pong' && o.canPong) {
+          if (deferred[nextSeat] && deferred[nextSeat].kind === 'chow' && nextSeat !== o.s) {
+            showToast(`${seatDisplayName(o.s)}'s Pong takes priority over Chow!`, 1800);
+          }
+          await executeClaim(o.s, 'pong', tile, discarder, o.match.slice(0, 2));
+          return;
+        }
+        if (resp && resp.kind === 'chow' && o.chows[resp.chowIdx]) {
+          deferred[o.s] = resp;
+        }
+      } else {
+        if (o.canKong && shouldAIClaim(state.hands[o.s], state.melds[o.s], 'kong', tile, null, state.jinCode, state.botDifficulty)) {
+          if (deferred[nextSeat] && deferred[nextSeat].kind === 'chow') {
+            showToast(`${seatDisplayName(o.s)}'s Kong takes priority over Chow!`, 1800);
+          }
+          await sleep(360);
+          if (!guardActive()) return;
+          await executeClaim(o.s, 'kong', tile, discarder, o.match.slice(0, 3));
+          return;
+        }
+        if (o.canPong && shouldAIClaim(state.hands[o.s], state.melds[o.s], 'pong', tile, null, state.jinCode, state.botDifficulty)) {
+          if (deferred[nextSeat] && deferred[nextSeat].kind === 'chow') {
+            showToast(`${seatDisplayName(o.s)}'s Pong takes priority over Chow!`, 1800);
+          }
+          await sleep(360);
+          if (!guardActive()) return;
+          await executeClaim(o.s, 'pong', tile, discarder, o.match.slice(0, 2));
+          return;
         }
       }
     }
 
-    if (aiClaim) {
-      await sleep(360);
-      await executeClaim(aiClaim.s, aiClaim.type, tile, discarder, aiClaim.tiles || aiClaim.combo.pair);
-      return;
+    // Tier 3: Chow (Chi) — only allowed for the next seat (CCW) if nobody won, konged, or ponged
+    const co = opts[0];
+    if (co && co.chows.length > 0) {
+      const prev = deferred[co.s];
+      if (prev && prev.kind === 'chow' && co.chows[prev.chowIdx]) {
+        await executeClaim(co.s, 'chow', tile, discarder, co.chows[prev.chowIdx].pair);
+        return;
+      }
+      if (!responded.has(co.s)) {
+        if (co.s === 0 || net.isRemoteHuman(co.s)) {
+          const resp = await promptSeatForClaim(co.s, tile, discarder, { ...co, canKong: false, canPong: false }, false);
+          if (!guardActive()) return;
+          if (resp && resp.kind === 'chow' && co.chows[resp.chowIdx]) {
+            await executeClaim(co.s, 'chow', tile, discarder, co.chows[resp.chowIdx].pair);
+            return;
+          }
+        } else if (shouldAIClaim(state.hands[co.s], state.melds[co.s], 'chow', tile, co.chows[0].pair, state.jinCode, state.botDifficulty)) {
+          await sleep(360);
+          if (!guardActive()) return;
+          await executeClaim(co.s, 'chow', tile, discarder, co.chows[0].pair);
+          return;
+        }
+      }
     }
 
     // No claims -> Next player draws!
-    const nextSeat = (discarder + 1) % 4;
     await drawTileAndStartTurn(nextSeat);
   }
 
-  function showClaimActionBar(tile, discarder, winRes, canKong, canPong, chows) {
+  async function checkClaimsAfterDiscard(discarder, tile) {
+    if (state.phase !== 'play') return;
+    await resolveDiscardClaims(discarder, tile);
+  }
+
+  function showClaimActionBar(tile, discarder, winRes, canKong, canPong, chows, onPick) {
     const bar = document.getElementById('action-bar');
     bar.innerHTML = '';
     state.phase = 'awaitAction';
 
-    const proceedWithoutPlayer = async () => {
+    const finish = (payload) => {
+      const fn = onPick || pendingLocalClaimResolve;
+      pendingLocalClaimResolve = null;
       hideActionBar();
       state.phase = 'play';
-      // Check if another human friend or bot wants to claim instead
-      for (let off = 1; off <= 3; off++) {
-        const s = (discarder + off) % 4;
-        if (s === 0) continue;
-        const m = state.hands[s].filter(t => t.code === tile.code && t.code !== state.jinCode);
-        const canK = m.length === 3;
-        const canP = m.length >= 2;
-        const ch = ((discarder + 1) % 4 === s) ? getChowCombos(state.hands[s], tile, state.jinCode) : [];
-        if (net.isRemoteHuman(s)) {
-          if (!canK && !canP && ch.length === 0) continue;
-          state.activeSeat = s;
-          updateRemainingWallUI();
-          net.broadcastSync(null, null, `Waiting for ${net.seats[s].name}...`);
-          const resp = await net.awaitRemoteAction(s, {
-            kind: 'claim', discarder, tileCode: tile.code, win: null,
-            canKong: canK, canPong: canP,
-            chows: ch.map((c, idx) => ({ idx, ranks: c.ranks, codes: c.codes })),
-          }, false);
-          if (state.phase !== 'play') return;
-          if (resp && resp.kind === 'kong' && canK) { await executeClaim(s, 'kong', tile, discarder, m); return; }
-          if (resp && resp.kind === 'pong' && canP) { await executeClaim(s, 'pong', tile, discarder, m.slice(0, 2)); return; }
-          if (resp && resp.kind === 'chow' && ch[resp.chowIdx]) { await executeClaim(s, 'chow', tile, discarder, ch[resp.chowIdx].pair); return; }
-          continue;
-        }
-        if (canK && shouldAIClaim(state.hands[s], state.melds[s], 'kong', tile, null, state.jinCode, state.botDifficulty)) {
-          await executeClaim(s, 'kong', tile, discarder, m); return;
-        }
-        if (canP && shouldAIClaim(state.hands[s], state.melds[s], 'pong', tile, null, state.jinCode, state.botDifficulty)) {
-          await executeClaim(s, 'pong', tile, discarder, m.slice(0, 2)); return;
-        }
-      }
-      await drawTileAndStartTurn((discarder + 1) % 4);
+      if (fn) fn(payload);
     };
 
     if (winRes) {
       const btn = document.createElement('button');
       btn.className = 'act-btn act-win';
       btn.innerHTML = `✨ Win! ${winRes.titleCN}`;
-      btn.onclick = () => {
-        hideActionBar();
-        state.phase = 'play';
-        declareWin(0, winRes, tile, discarder);
-      };
+      btn.onclick = () => finish({ kind: 'win' });
       bar.appendChild(btn);
     }
 
@@ -3859,12 +3886,7 @@
       const btn = document.createElement('button');
       btn.className = 'act-btn act-kong';
       btn.innerHTML = `Kong ${tileShortName(tile.code)}`;
-      btn.onclick = () => {
-        hideActionBar();
-        state.phase = 'play';
-        const m = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 3);
-        executeClaim(0, 'kong', tile, discarder, m);
-      };
+      btn.onclick = () => finish({ kind: 'kong' });
       bar.appendChild(btn);
     }
 
@@ -3872,12 +3894,7 @@
       const btn = document.createElement('button');
       btn.className = 'act-btn act-pong';
       btn.innerHTML = `Pong ${tileShortName(tile.code)}`;
-      btn.onclick = () => {
-        hideActionBar();
-        state.phase = 'play';
-        const m = state.hands[0].filter(t => t.code === tile.code && t.code !== state.jinCode).slice(0, 2);
-        executeClaim(0, 'pong', tile, discarder, m);
-      };
+      btn.onclick = () => finish({ kind: 'pong' });
       bar.appendChild(btn);
     }
 
@@ -3889,7 +3906,7 @@
       lbl.style.cssText = 'font-size:11.5px;font-weight:800;color:#1d6952;padding:0 4px;';
       lbl.textContent = 'Chow:';
       grp.appendChild(lbl);
-      chows.forEach((c) => {
+      chows.forEach((c, idx) => {
         const ob = document.createElement('button');
         ob.className = 'chow-option-btn';
         ob.title = `Chow ${c.ranks.join('-')}`;
@@ -3901,11 +3918,7 @@
           drawMiniTileCanvas(cv, code);
           ob.appendChild(cv);
         });
-        ob.onclick = () => {
-          hideActionBar();
-          state.phase = 'play';
-          executeClaim(0, 'chow', tile, discarder, c.pair);
-        };
+        ob.onclick = () => finish({ kind: 'chow', chowIdx: idx });
         grp.appendChild(ob);
       });
       bar.appendChild(grp);
@@ -3914,7 +3927,7 @@
     const skip = document.createElement('button');
     skip.className = 'act-btn act-skip';
     skip.textContent = 'Skip';
-    skip.onclick = proceedWithoutPlayer;
+    skip.onclick = () => finish({ kind: 'skip' });
     bar.appendChild(skip);
     bar.classList.add('show');
     // Sync authoritative active turn indicator during claim prompts!
