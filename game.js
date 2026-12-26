@@ -2757,68 +2757,124 @@
       });
     }
 
-    // --- Open Melds (face-up right in front of each seat's rack; concealed kongs facedown!) ---
+    // --- Exposed Melds & Bonus/Flower Tiles (dynamic shrink-to-fit, mathematically non-overlapping!) ---
     for (let s = 0; s < SEAT_COUNT; s++) {
-      let mx = 0;
-      const ms = s === 0 ? 0.72 : 0.64;
-      const mStep = 0.90 * ms;
-      for (const meld of state.melds[s]) {
-        for (const t of meld.tiles) {
-          const isHidden = meld.type === 'ckong' && !revealAll && s !== 0;
-          const rx = isHidden ? Math.PI / 2 : -Math.PI / 2;
-          if (s === 0) {
-            t.targetPos = [5.15 - mx, 0.21, 7.52];
-            t.targetRot = [rx, 0, 0];
-          } else if (s === 1) {
-            t.targetPos = [7.35, 0.20, -4.6 + mx];
-            t.targetRot = [rx, Math.PI / 2, 0];
-          } else if (s === 2) {
-            t.targetPos = [-4.6 + mx, 0.20, -7.35];
-            t.targetRot = [rx, Math.PI, 0];
-          } else {
-            t.targetPos = [-7.35, 0.20, 4.6 - mx];
-            t.targetRot = [rx, -Math.PI / 2, 0];
-          }
-          t.targetScale = ms;
-          t.concealed = isHidden; // Concealed kong stays facedown & masked for other players!
-          t.showJinGlow = false;
-          mx += mStep;
-        }
-        mx += 0.28;
-      }
-    }
+      const bCount = state.bonuses[s].length;
+      const melds = state.melds[s];
+      const totalMeldTiles = melds.reduce((acc, m) => acc + m.tiles.length, 0);
+      const meldGaps = Math.max(0, melds.length - 1);
 
-    // --- Bonus / Flower / Honor Tiles (face-up neat tray clear of walls & standing hands!) ---
-    for (let s = 0; s < SEAT_COUNT; s++) {
-      const bs = s === 0 ? 0.52 : 0.50;
-      const bStepX = 0.49;
-      const bStepZ = 0.64;
-      state.bonuses[s].forEach((t, idx) => {
-        if (s === 0) {
+      if (s === 0) {
+        // Bonus tray on bottom-left (10/row, z = 6.90 clears wall & hand occlusion)
+        const bs = 0.50;
+        const bStepX = 0.46;
+        const bStartX = -7.58;
+        state.bonuses[0].forEach((t, idx) => {
           const col = idx % 10;
           const row = Math.floor(idx / 10);
-          t.targetPos = [-7.52 + col * bStepX, 0.17, 6.90 + row * 0.64];
+          t.targetPos = [bStartX + col * bStepX, 0.17, 6.90 + row * 0.64];
           t.targetRot = [-Math.PI / 2, 0, 0];
-        } else if (s === 1) {
-          const col = idx % 8;
-          const row = Math.floor(idx / 8);
-          t.targetPos = [7.80 - row * bStepZ, 0.16, 4.80 - col * 0.46];
-          t.targetRot = [-Math.PI / 2, Math.PI / 2, 0];
-        } else if (s === 2) {
-          const col = idx % 8;
-          const row = Math.floor(idx / 8);
-          t.targetPos = [4.80 - col * 0.46, 0.16, -7.80 + row * bStepZ];
-          t.targetRot = [-Math.PI / 2, Math.PI, 0];
-        } else {
-          const col = idx % 8;
-          const row = Math.floor(idx / 8);
-          t.targetPos = [-7.80 + row * bStepZ, 0.16, -4.80 + col * 0.46];
-          t.targetRot = [-Math.PI / 2, -Math.PI / 2, 0];
+          t.targetScale = bs;
+          t.concealed = false;
+          t.showJinGlow = false;
+        });
+
+        if (totalMeldTiles > 0) {
+          const bonusCols = Math.min(bCount, 10);
+          const bonusRightEdge = bonusCols > 0 ? (bStartX + (bonusCols - 1) * bStepX + 0.44 * bs) : -7.80;
+          const minMeldLeft = bonusCols > 0 ? (bonusRightEdge + 0.42) : -7.80;
+          const rightAnchor = 7.55;
+          const availSpan = Math.max(2.0, rightAnchor - minMeldLeft);
+          let ms = 0.64;
+          let mStep = 0.90 * ms;
+          let mGap = 0.20;
+          const rawSpan = (totalMeldTiles - 1) * mStep + meldGaps * mGap + 0.88 * ms;
+          if (rawSpan > availSpan) {
+            const fit = availSpan / rawSpan;
+            ms *= fit;
+            mStep *= fit;
+            mGap *= fit;
+          }
+          let cursor = rightAnchor - 0.44 * ms;
+          for (const meld of melds) {
+            for (const t of meld.tiles) {
+              t.targetPos = [cursor, 0.21, 7.06];
+              t.targetRot = [-Math.PI / 2, 0, 0];
+              t.targetScale = ms;
+              t.concealed = false;
+              t.showJinGlow = false;
+              cursor -= mStep;
+            }
+            cursor -= mGap;
+          }
         }
-        t.targetScale = bs;
-        t.concealed = false;
-        t.showJinGlow = false;
-      });
+      } else {
+        // Opponents: bonus tray at one corner, exposed melds at the opposite corner inside [-5.65, +5.65]
+        const bs = 0.46;
+        const bStep = 0.43;
+        const bStart = 5.44; // outer edge at ~5.64
+        const perpBonus0 = 7.86;
+        const perpBonusStep = 0.58;
+        state.bonuses[s].forEach((t, idx) => {
+          const col = idx % 8;
+          const row = Math.floor(idx / 8);
+          const along = bStart - col * bStep;
+          const perp = perpBonus0 - row * perpBonusStep;
+          if (s === 1) {
+            t.targetPos = [perp, 0.16, along];
+            t.targetRot = [-Math.PI / 2, Math.PI / 2, 0];
+          } else if (s === 2) {
+            t.targetPos = [along, 0.16, -perp];
+            t.targetRot = [-Math.PI / 2, Math.PI, 0];
+          } else {
+            t.targetPos = [-perp, 0.16, -along];
+            t.targetRot = [-Math.PI / 2, -Math.PI / 2, 0];
+          }
+          t.targetScale = bs;
+          t.concealed = false;
+          t.showJinGlow = false;
+        });
+
+        if (totalMeldTiles > 0) {
+          const bonusCols = Math.min(bCount, 8);
+          const bonusNearEdge = bonusCols > 0 ? (bStart - (bonusCols - 1) * bStep - 0.44 * bs) : 5.65;
+          const meldOuter = -5.65;
+          const maxMeldEdge = bonusCols > 0 ? (bonusNearEdge - 0.36) : 5.65;
+          const availSpan = Math.max(2.0, maxMeldEdge - meldOuter);
+          let ms = 0.58;
+          let mStep = 0.90 * ms;
+          let mGap = 0.16;
+          const rawSpan = (totalMeldTiles - 1) * mStep + meldGaps * mGap + 0.88 * ms;
+          if (rawSpan > availSpan) {
+            const fit = availSpan / rawSpan;
+            ms *= fit;
+            mStep *= fit;
+            mGap *= fit;
+          }
+          let cursor = meldOuter + 0.44 * ms;
+          for (const meld of melds) {
+            for (const t of meld.tiles) {
+              const isHidden = meld.type === 'ckong' && !revealAll;
+              const rx = isHidden ? Math.PI / 2 : -Math.PI / 2;
+              if (s === 1) {
+                t.targetPos = [7.52, 0.20, cursor];
+                t.targetRot = [rx, Math.PI / 2, 0];
+              } else if (s === 2) {
+                t.targetPos = [cursor, 0.20, -7.52];
+                t.targetRot = [rx, Math.PI, 0];
+              } else {
+                t.targetPos = [-7.52, 0.20, -cursor];
+                t.targetRot = [rx, -Math.PI / 2, 0];
+              }
+              t.targetScale = ms;
+              t.concealed = isHidden; // Concealed kong stays facedown & masked for other players!
+              t.showJinGlow = false;
+              cursor += mStep;
+            }
+            cursor += mGap;
+          }
+        }
+      }
     }
 
     // --- Discard Ponds (6 tiles/row, clean non-clipping grid for up to 24+ discards/player!) ---
@@ -3104,6 +3160,7 @@
     });
 
     // STEP 3: Open 4 elevator slits & rise the 4 gleaming double-stacked walls straight up!
+    if (net.role === 'host') net.broadcast({ type: 'fx_walls' });
     showToast('Rising 4 freshly stacked walls!', 0);
     sfx.playElevatorWhoosh();
     await animateVal('wallSlotOpen', 1.0, 0.25);
@@ -3122,6 +3179,7 @@
     showToast('Rolling dice...', 0);
     sfx.playDice();
     state.diceVals = [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)];
+    if (net.role === 'host') net.broadcast({ type: 'fx_dice', vals: [...state.diceVals], dealerSeat: state.dealerSeat });
     state.diceSpinning = true;
     await sleep(820);
     if (token !== roundRunToken) return;
@@ -3137,6 +3195,7 @@
     if (token !== roundRunToken) return;
 
     // STEP 5: Rapid animated dealing (4-tile batches × 4 rounds = 16 each, +1 to Dealer = 17!)
+    if (net.role === 'host') net.broadcast({ type: 'fx_deal', dealerSeat: state.dealerSeat });
     showToast('Dealing 16-tile Fujian hands...', 0);
     for (let batch = 0; batch < 4; batch++) {
       for (let off = 0; off < 4; off++) {
@@ -3232,7 +3291,7 @@
       state.activeSeat = s;
       updateRemainingWallUI();
       if (s === 0) {
-        net.broadcastSync(null, null, `Waiting for ${seatDisplayName(0)}...`);
+        net.broadcastSync(null, null, `Waiting for ${logActorName(0)}...`);
         const takeIt = await new Promise((resolve) => {
           const bar = document.getElementById('action-bar');
           bar.innerHTML = '';
@@ -3318,7 +3377,7 @@
       state.bonuses[seat].push(cur);
       sfx.playFlower();
       showBubble(seat, `${tileShortName(cur.code)} +${bonusPointsForTile(cur.suit)}★`, true, 1300);
-      addLogEntry(`${seatDisplayName(toVisualSeat(seat))} replaced ${tileShortName(cur.code)} (+${bonusPointsForTile(cur.suit)}★)`, 'bonus', true);
+      addLogEntry(`${logActorName(seat)} replaced ${tileShortName(cur.code)} (+${bonusPointsForTile(cur.suit)}★)`, 'bonus', true);
       computeSeatLayouts(false);
       launchArc(cur, cur.targetPos, cur.targetRot, cur.targetScale, 0.32, 2.0);
       updateRemainingWallUI();
@@ -3460,12 +3519,12 @@
       updateTenpaiUI();
       if (winRes || selfKongs.length > 0) {
         state.awaitingPlayerDiscard = false;
-        net.broadcastSync(null, null, `Waiting for ${seatDisplayName(0)}...`);
+        net.broadcastSync(null, null, `Waiting for ${logActorName(0)}...`);
         showSelfActionBar(winRes, selfKongs);
       } else {
         state.awaitingPlayerDiscard = true;
         showToast('Your turn — drag to felt or click twice to discard', 0);
-        net.broadcastSync(null, null, `${seatDisplayName(0)}'s turn`);
+        net.broadcastSync(null, null, `${logActorName(0)}'s turn`);
       }
     } else if (net.isRemoteHuman(seat)) {
       // Remote human friend's turn!
@@ -3669,16 +3728,17 @@
 
     state.lastDiscardTile = tile;
     state.lastDiscardSeat = seat;
+    state.dealerFirstTurn = false;
     state.discards[seat].push(tile);
     if (seat === 0) {
       state.awaitingPlayerDiscard = false;
       state.selectedTile = null;
       state.justDrawnTile = null;
-      state.dealerFirstTurn = false;
       showTooltip(null);
     }
     state.turnCount++;
 
+    const token = roundRunToken;
     computeSeatLayouts(false);
     launchThrow(tile, tile.targetPos, tile.targetRot, tile.targetScale, tossIntensity);
     sfx.playPick(sfx.panFromX(tile.pos[0]));
@@ -3688,6 +3748,7 @@
     net.broadcastSync('discard', null, null);
 
     await sleep(360);
+    if (token !== roundRunToken || state.phase !== 'play') return;
     await checkClaimsAfterDiscard(seat, tile);
   }
 
@@ -3933,7 +3994,7 @@
     // Sync authoritative active turn indicator during claim prompts!
     state.activeSeat = 0;
     updateRemainingWallUI();
-    net.broadcastSync(null, null, `Waiting for ${seatDisplayName(0)}...`);
+    net.broadcastSync(null, null, `Waiting for ${logActorName(0)}...`);
     showToast(`${seatDisplayName(discarder)} discarded ${tileLabel(tile.code)}!`, 0);
   }
 
@@ -3965,10 +4026,12 @@
     else if (type === 'pong') addLogEntry(`${actorName} ponged ${tileShortName(claimedTile.code)}`, 'meld', true);
     else addLogEntry(`${actorName} konged ${tileShortName(claimedTile.code)}`, 'meld', true);
 
+    const token = roundRunToken;
     computeSeatLayouts(false);
     updateRemainingWallUI();
     net.broadcastSync('meld', { seat, text: bText, gold: type === 'kong' }, null);
     await sleep(320);
+    if (token !== roundRunToken || state.phase !== 'play') return;
 
     if (type === 'kong') {
       // Draw replacement tile from tail wall after exposed Kong!
@@ -3977,23 +4040,25 @@
       rep.zone = 'hand';
       rep.seat = seat;
       rep = await replaceBonusesForDraw(seat, rep);
+      if (token !== roundRunToken || state.phase !== 'play') return;
       if (!rep) { endRoundDraw(); return; }
       state.hands[seat].push(rep);
       if (seat === 0) state.justDrawnTile = rep;
       computeSeatLayouts(false);
       launchArc(rep, rep.targetPos, rep.targetRot, rep.targetScale, 0.30, 1.8);
       await sleep(260);
+      if (token !== roundRunToken || state.phase !== 'play') return;
       await handleSeatTurnStart(seat, false);
     } else if (seat === 0) {
       sortHand(state.hands[0]);
       computeSeatLayouts(false);
       state.awaitingPlayerDiscard = true;
       showToast('Pick a tile from your hand to discard!', 0);
-      net.broadcastSync(null, null, `${seatDisplayName(0)}'s turn to discard`);
+      net.broadcastSync(null, null, `${logActorName(0)}'s turn to discard`);
     } else if (net.isRemoteHuman(seat)) {
       showToast(`Waiting for ${net.seats[seat].name} to discard...`, 0);
       const discResp = await net.awaitRemoteAction(seat, null, true);
-      if (state.phase !== 'play') return;
+      if (token !== roundRunToken || state.phase !== 'play') return;
       if (discResp && discResp.kind === 'discard') {
         const tile = state.hands[seat].find(t => t.id === discResp.tileId && t.code !== state.jinCode);
         if (tile) { await executeDiscard(seat, tile); return; }
@@ -5530,40 +5595,148 @@
       return;
     }
     if (msg.type === 'fx_shuffle') {
+      const gTok = ++guestRoundToken;
       sfx.unlock();
       hideActionBar();
       document.getElementById('welcome-overlay').classList.remove('show');
       document.getElementById('mp-overlay').classList.remove('show');
       document.getElementById('result-overlay').classList.remove('show');
+      document.getElementById('tenpai-bar').classList.remove('show');
       document.getElementById('jin-card').style.display = 'none';
       state.phase = 'shuffling';
       state.round = msg.round;
       state.dealerSeat = toVisualSeat(msg.dealerSeat);
       net.seats = msg.seats;
       net.guestMyHandIds = [];
+      net.guestWallLeft = TOTAL_TILES - RESERVE_TILES;
       prevGuestLastDiscardId = -1;
       state.hands = [[], [], [], []];
       state.bonuses = [[], [], [], []];
       state.melds = [[], [], [], []];
       state.discards = [[], [], [], []];
+      state.lastDiscardTile = null;
+      state.justDrawnTile = null;
       state.jinCode = -1;
       state.jinIndicator = null;
-      showToast('Automatic table shuffling & dealing...', 0);
+      updateRemainingWallUI();
+      showToast('Automatic table clearing & opening center pit...', 0);
       sfx.playElevatorWhoosh();
-      await animateVal('lidOpen', 1.0, 0.35);
-      state.tiles.forEach(t => {
-        t.visible = true; t.showJinGlow = false; t.isSelected = false; t.isHovered = false; t.isHinted = false; t.isLastDiscard = false;
+      await animateVal('lidOpen', 1.0, 0.40);
+      if (gTok !== guestRoundToken) return;
+      state.tiles.forEach((t, i) => {
+        t.visible = true; t.showJinGlow = false; t.isSelected = false; t.isHovered = false; t.isHinted = false; t.isLastDiscard = false; t.dimAmt = 0;
         t.phys = null; t.wobble = 0; t.wobbleVel = 0; t.shakeT = 0; t.concealed = false;
-        launchArc(t, [(Math.random() - 0.5) * 1.9, -1.65, (Math.random() - 0.5) * 1.9], [Math.random() * 5, Math.random() * 5, Math.random() * 5], 0.65, 0.4, 0.9);
+        const delay = (i % 12) * 0.015;
+        setTimeout(() => {
+          if (gTok !== guestRoundToken) return;
+          launchArc(t, [(Math.random() - 0.5) * 1.9, -1.65 - Math.random() * 0.4, (Math.random() - 0.5) * 1.9], [Math.random() * 5, Math.random() * 5, Math.random() * 5], 0.65, 0.42, 0.8 + Math.random() * 0.7);
+        }, delay * 1000);
       });
       sfx.startShuffleMachine();
-      await sleep(750);
+      await sleep(660);
+      if (gTok !== guestRoundToken) { sfx.stopShuffleMachine(); return; }
+      showToast('Shuffling & stacking 144 tiles inside table...', 0);
       state.shuffleRumble = 1.0;
-      await animateVal('lidOpen', 0.0, 0.32);
-      await sleep(700);
+      await animateVal('lidOpen', 0.0, 0.34);
+      await sleep(760);
+      if (gTok !== guestRoundToken) { sfx.stopShuffleMachine(); return; }
       state.shuffleRumble = 0;
       sfx.stopShuffleMachine();
+      return;
+    }
+    if (msg.type === 'fx_walls') {
+      const gTok = ++guestRoundToken;
+      state.shuffleRumble = 0;
+      sfx.stopShuffleMachine();
+      initGuestWall();
+      showToast('Rising 4 freshly stacked walls!', 0);
+      sfx.playElevatorWhoosh();
+      await animateVal('wallSlotOpen', 1.0, 0.25);
+      if (gTok !== guestRoundToken) return;
+      state.wall.forEach((t, idx) => {
+        const tf = getWallFaceDownTransform(idx);
+        const side = Math.floor(idx / 36);
+        setTimeout(() => {
+          if (gTok !== guestRoundToken) return;
+          t.targetPos = [...tf.pos];
+        }, side * 90 + (idx % 36) * 6);
+      });
+      return;
+    }
+    if (msg.type === 'fx_dice') {
+      const gTok = ++guestRoundToken;
+      showToast('Rolling dice...', 0);
       sfx.playDice();
+      const vals = Array.isArray(msg.vals) && msg.vals.length === 2 ? msg.vals : [1, 1];
+      state.diceVals = [...vals];
+      if (typeof msg.dealerSeat === 'number') state.dealerSeat = toVisualSeat(msg.dealerSeat);
+      state.diceSpinning = true;
+      await sleep(820);
+      if (gTok !== guestRoundToken) return;
+      state.diceSpinning = false;
+      state.diceVals.forEach((v, i) => {
+        setDiceFacePose(state.dice[i], v);
+        state.dice[i].y = 0.42 + i * 0.08;
+        state.dice[i].vy = 0.6;
+        state.dice[i].settling = true;
+      });
+      showToast(`Rolled ${state.diceVals[0]} + ${state.diceVals[1]} · ${seatDisplayName(state.dealerSeat)} deals!`, 1100);
+      return;
+    }
+    if (msg.type === 'fx_deal') {
+      const gTok = ++guestRoundToken;
+      if (!state.wall || state.wall.length !== TOTAL_TILES || state.drawIdx > 0) {
+        initGuestWall();
+        state.wallSlotOpen = 1.0;
+        state.wall.forEach((t, idx) => {
+          const tf = getWallFaceDownTransform(idx);
+          t.pos = [...tf.pos];
+          t.targetPos = [...tf.pos];
+        });
+      }
+      const vDealer = toVisualSeat(typeof msg.dealerSeat === 'number' ? msg.dealerSeat : 0);
+      state.dealerSeat = vDealer;
+      state.hands = [[], [], [], []];
+      showToast('Dealing 16-tile Fujian hands...', 0);
+      for (let batch = 0; batch < 4; batch++) {
+        for (let off = 0; off < 4; off++) {
+          const vSeat = (vDealer + off) % 4;
+          for (let k = 0; k < 4; k++) {
+            const t = drawFromFront();
+            if (!t) continue;
+            t.zone = 'hand';
+            t.seat = vSeat;
+            t.concealed = true; // Stay face-down until host sends real private tiles (no peeking/glitch!)
+            t.showJinGlow = false;
+            state.hands[vSeat].push(t);
+          }
+          computeSeatLayouts(false);
+          state.hands[vSeat].slice(-4).forEach((t) => {
+            t.concealed = true;
+            t.targetRot = [0, vSeat === 1 ? Math.PI / 2 : vSeat === 2 ? Math.PI : vSeat === 3 ? -Math.PI / 2 : 0, 0];
+            launchArc(t, t.targetPos, t.targetRot, t.targetScale, 0.28, 1.85);
+          });
+          net.guestWallLeft = Math.max(0, state.tailIdx - state.drawIdx + 1 - RESERVE_TILES);
+          updateRemainingWallUI();
+          sfx.playClack(1.0 + batch * 0.06, 0.42);
+          await sleep(75);
+          if (gTok !== guestRoundToken) return;
+        }
+      }
+      const extra = drawFromFront();
+      if (extra) {
+        extra.zone = 'hand';
+        extra.seat = vDealer;
+        extra.concealed = true;
+        extra.showJinGlow = false;
+        state.hands[vDealer].push(extra);
+        computeSeatLayouts(false);
+        extra.concealed = true;
+        extra.targetRot = [0, vDealer === 1 ? Math.PI / 2 : vDealer === 2 ? Math.PI : vDealer === 3 ? -Math.PI / 2 : 0, 0];
+        launchArc(extra, extra.targetPos, extra.targetRot, extra.targetScale, 0.28, 2.0);
+        net.guestWallLeft = Math.max(0, state.tailIdx - state.drawIdx + 1 - RESERVE_TILES);
+        updateRemainingWallUI();
+      }
       return;
     }
     if (msg.type === 'chat_msg') {
@@ -5638,8 +5811,45 @@
     computeSeatLayouts(true);
   }
 
+  let guestRoundToken = 0;
   let prevGuestLastDiscardId = -1;
+
+  function initGuestWall() {
+    state.wall = shuffleArray([...state.tiles]);
+    state.drawIdx = 0;
+    state.tailIdx = TOTAL_TILES - 1;
+    state.wall.forEach((t, idx) => {
+      const tf = getWallFaceDownTransform(idx);
+      t.zone = 'wall';
+      t.pos = [tf.pos[0], -0.95, tf.pos[2]];
+      t.targetPos = [tf.pos[0], -0.95, tf.pos[2]];
+      t.rot = [...tf.rot];
+      t.targetRot = [...tf.rot];
+      t.scale = tf.scale;
+      t.targetScale = tf.scale;
+      t.visible = true;
+      t.arc = null;
+      t.phys = null;
+      t.concealed = false;
+      t.showJinGlow = false;
+      t.isLastDiscard = false;
+      t.isSelected = false;
+      t.isHovered = false;
+      t.isHinted = false;
+      t.dimAmt = 0;
+      t._yawJitter = (Math.random() - 0.5) * 0.08;
+    });
+  }
+
   function applyGuestSync(snap) {
+    // Cancel any lingering pre-play deal animation timeouts when authoritative state arrives
+    if (state.phase === 'shuffling' && snap.phase !== 'shuffling') {
+      guestRoundToken++;
+      state.shuffleRumble = 0;
+      state.diceSpinning = false;
+      sfx.stopShuffleMachine();
+    }
+
     net.seats = snap.seats;
     net.guestWallLeft = snap.wallRemaining;
     state.round = snap.round;
@@ -5650,7 +5860,8 @@
     state.awaitingPlayerDiscard = Boolean(snap.awaitingDiscard);
 
     // Update Gold/Jin card
-    if (snap.jinCode >= 0 && snap.jinCode !== state.jinCode) {
+    const jinJustRevealed = snap.jinCode >= 0 && snap.jinCode !== state.jinCode;
+    if (jinJustRevealed) {
       state.jinCode = snap.jinCode;
       drawMiniTileCanvas(document.getElementById('jin-canvas'), state.jinCode);
       document.getElementById('jin-name').textContent = tileLabel(state.jinCode);
@@ -5659,15 +5870,22 @@
     }
 
     const used = new Set();
-    // Keep Guest's manual tile order!
+    // Auto-sort Guest's initial dealt hand (Gold wildcards on the left!), then preserve manual order!
+    const isInitialGuestHand = net.guestMyHandIds.length === 0 && snap.myHand.length > 0;
     const incomingMap = new Map(snap.myHand.map(p => [p.id, p]));
     const orderedIds = net.guestMyHandIds.filter(id => incomingMap.has(id));
     snap.myHand.forEach(p => { if (!orderedIds.includes(p.id)) orderedIds.push(p.id); });
-    net.guestMyHandIds = orderedIds;
 
     state.hands = [[], [], [], []];
     state.hands[0] = orderedIds.map(id => guestAssignTile(incomingMap.get(id), used));
-    state.justDrawnTile = snap.justDrawnId >= 0 ? state.hands[0].find(t => t.id === snap.justDrawnId) || null : null;
+    if (isInitialGuestHand) {
+      sortHand(state.hands[0]);
+      net.guestMyHandIds = state.hands[0].map(t => t.id);
+      state.justDrawnTile = null;
+    } else {
+      net.guestMyHandIds = orderedIds;
+      state.justDrawnTile = snap.justDrawnId >= 0 ? state.hands[0].find(t => t.id === snap.justDrawnId) || null : null;
+    }
 
     state.bonuses = [[], [], [], []];
     state.melds = [[], [], [], []];
@@ -5696,6 +5914,15 @@
       state.jinIndicator = null;
     }
 
+    // O(N) cursor for remaining unused pool (opponents' hidden hands + wall stacks)
+    let tileCursor = 0;
+    const nextUnused = () => {
+      while (tileCursor < state.tiles.length && used.has(state.tiles[tileCursor])) tileCursor++;
+      const dt = tileCursor < state.tiles.length ? state.tiles[tileCursor++] : null;
+      if (dt) used.add(dt);
+      return dt;
+    };
+
     // Assign dummy face-down tiles for opponents' hidden hands
     for (let rs = 0; rs < 4; rs++) {
       const vs = toVisualSeat(rs);
@@ -5705,37 +5932,59 @@
       } else {
         const cnt = snap.handCounts[rs] || 0;
         for (let k = 0; k < cnt; k++) {
-          const dt = state.tiles.find(x => !used.has(x));
+          const dt = nextUnused();
           if (!dt) break;
-          used.add(dt);
           dt.visible = true;
           dt.zone = 'hand';
           dt.seat = vs;
           dt.showJinGlow = false;
+          dt.isLastDiscard = false;
+          dt.dimAmt = 0;
+          dt.phys = null;
           state.hands[vs].push(dt);
         }
       }
     }
 
-    // Remaining wall stacks (face down blush-pink backs!)
+    // Remaining wall stacks (face down blush-pink backs, fully reset!)
     const wallCount = Math.min(TOTAL_TILES, snap.wallRemaining + RESERVE_TILES);
     let placedWall = 0;
-    for (const t of state.tiles) {
-      if (used.has(t)) continue;
+    while (tileCursor < state.tiles.length) {
+      const t = nextUnused();
+      if (!t) break;
       if (placedWall < wallCount) {
         const tf = getWallFaceDownTransform(placedWall++);
         t.visible = true;
         t.arc = null;
+        t.phys = null;
         t.zone = 'wall';
         t.targetPos = [...tf.pos];
         t.targetRot = [...tf.rot];
         t.targetScale = tf.scale;
+        t.concealed = false;
         t.showJinGlow = false;
+        t.isLastDiscard = false;
+        t.isSelected = false;
+        t.isHovered = false;
+        t.isHinted = false;
+        t.dimAmt = 0;
       } else {
         t.visible = false;
+        t.phys = null;
+        t.isLastDiscard = false;
       }
     }
     state.wallSlotOpen = 0.85;
+
+    // Single layout pass!
+    computeSeatLayouts(snap.revealHands);
+
+    if (jinJustRevealed && state.jinIndicator) {
+      const ind = state.jinIndicator;
+      const tailTf = getWallFaceDownTransform(Math.min(TOTAL_TILES - 1, Math.max(0, wallCount - 1)));
+      ind.pos = [...tailTf.pos];
+      launchArc(ind, ind.targetPos, ind.targetRot, ind.targetScale, 0.45, 2.8);
+    }
 
     if (snap.sfxEvent === 'discard' && state.lastDiscardTile) {
       const dt = state.lastDiscardTile;
@@ -5746,7 +5995,6 @@
         const startPts = [[0, 0.72, 8.8], [8.4, 0.45, 0], [0, 0.45, -8.4], [-8.4, 0.45, 0]];
         const sp = startPts[vsDisc] || startPts[0];
         if (vsDisc !== 0) dt.pos = [...sp];
-        computeSeatLayouts(snap.revealHands);
         launchThrow(dt, dt.targetPos, dt.targetRot, dt.targetScale, 0.95);
         sfx.playPick(sfx.panFromX(sp[0]));
       }
@@ -5760,7 +6008,6 @@
     if (snap.toast) showToast(snap.toast, 2200);
     else if (snap.awaitingDiscard) showToast('Your turn — drag to felt or click twice to discard', 0);
 
-    computeSeatLayouts(snap.revealHands);
     updateRemainingWallUI();
     updateTenpaiUI();
 
