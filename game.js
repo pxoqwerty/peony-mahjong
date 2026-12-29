@@ -116,6 +116,20 @@
       out[14] = 2 * far * near * nf;
       return out;
     },
+    ortho(out, left, right, bottom, top, near, far) {
+      const lr = 1 / (left - right);
+      const bt = 1 / (bottom - top);
+      const nf = 1 / (near - far);
+      out.fill(0);
+      out[0] = -2 * lr;
+      out[5] = -2 * bt;
+      out[10] = 2 * nf;
+      out[12] = (left + right) * lr;
+      out[13] = (top + bottom) * bt;
+      out[14] = (far + near) * nf;
+      out[15] = 1;
+      return out;
+    },
     lookAt(out, eye, center, up) {
       let zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
       let len = Math.hypot(zx, zy, zz) || 1;
@@ -240,6 +254,18 @@
       this.dryBus = null;
       this.wetBus = null;
       this.reverb = null;
+      this.masterComp = null;
+      this.masterShaper = null;
+    }
+
+    _makeSoftClipCurve(samples = 256, drive = 1.35) {
+      const curve = new Float32Array(samples);
+      const norm = Math.tanh(drive);
+      for (let i = 0; i < samples; i++) {
+        const x = (i * 2) / (samples - 1) - 1;
+        curve[i] = Math.tanh(x * drive) / norm;
+      }
+      return curve;
     }
 
     unlock() {
@@ -248,17 +274,32 @@
         if (!AC) return;
         this.ctx = new AC();
         this.noiseBuf = this._makeNoise(1.2);
+
+        // Pre-allocated master soft-saturation + gentle limiter (prevents clipping on shuffles/slams!)
+        this.masterComp = this.ctx.createDynamicsCompressor();
+        this.masterComp.threshold.value = -14;
+        this.masterComp.knee.value = 12;
+        this.masterComp.ratio.value = 4.5;
+        this.masterComp.attack.value = 0.003;
+        this.masterComp.release.value = 0.14;
+        this.masterComp.connect(this.ctx.destination);
+
+        this.masterShaper = this.ctx.createWaveShaper();
+        this.masterShaper.curve = this._makeSoftClipCurve(256, 1.35);
+        this.masterShaper.oversample = '2x';
+        this.masterShaper.connect(this.masterComp);
+
         this.dryBus = this.ctx.createGain();
-        this.dryBus.gain.value = 0.86;
-        this.dryBus.connect(this.ctx.destination);
+        this.dryBus.gain.value = 0.88;
+        this.dryBus.connect(this.masterShaper);
 
         // Warm cozy-room convolution reverb (synthesized, zero audio files!)
         this.wetBus = this.ctx.createGain();
-        this.wetBus.gain.value = 0.24;
+        this.wetBus.gain.value = 0.22;
         this.reverb = this.ctx.createConvolver();
         this.reverb.buffer = this._makeRoomImpulse(0.55);
         this.wetBus.connect(this.reverb);
-        this.reverb.connect(this.ctx.destination);
+        this.reverb.connect(this.masterComp);
       }
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
@@ -316,103 +357,113 @@
       return clamp((x || 0) / 9.2, -0.82, 0.82);
     }
 
-    // Multi-mode ceramic/acrylic resonator synthesis (4 coupled partials + contact transient!)
+    // Multi-mode weighted Bakelite/ceramic resonator synthesis (low-mid thock + ceramic ring!)
     playClack(pitchScale = 1, gainScale = 1, pan = 0, vel = 1) {
       if (this.muted || !this.ctx || !this.noiseBuf) return;
       const now = this.ctx.currentTime;
-      const v = clamp(vel, 0.25, 1.5);
-      const j = 0.93 + Math.random() * 0.14;
+      const v = clamp(vel, 0.25, 1.6);
+      const vNorm = clamp((v - 0.3) / 1.15, 0, 1);
+      // Fast heavy tosses sound noticeably deeper and fuller than gentle taps
+      const velPitch = lerp(1.12, 0.84, vNorm);
+      const bodyBoost = Math.pow(v, 1.32);
+      const j = 0.94 + Math.random() * 0.12;
       const gOut = this.ctx.createGain();
-      gOut.gain.value = gainScale * (0.55 + 0.45 * v);
-      this._route(gOut, pan, 0.32);
+      gOut.gain.value = gainScale * (0.42 + 0.58 * v);
+      this._route(gOut, pan, 0.28);
 
-      // Sharp hard-surface impact transient
+      // Thick Bakelite contact transient
       const n = this.ctx.createBufferSource();
       n.buffer = this.noiseBuf;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime((2650 + v * 580) * pitchScale * j, now);
-      bp.Q.value = 2.6;
+      bp.frequency.setValueAtTime((2050 + v * 460) * pitchScale * velPitch * j, now);
+      bp.Q.value = 2.1;
       const ng = this.ctx.createGain();
       ng.gain.setValueAtTime(0.0001, now);
-      ng.gain.linearRampToValueAtTime(0.24 * v, now + 0.0018);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+      ng.gain.linearRampToValueAtTime(0.22 * v, now + 0.0018);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.020);
       n.connect(bp); bp.connect(ng); ng.connect(gOut);
-      n.start(now, Math.random() * 0.6, 0.03);
+      n.start(now, Math.random() * 0.6, 0.032);
 
-      // 4 coupled porcelain/Bakelite modal partials (real mahjong tile ring!)
+      // 6 coupled resin/porcelain modal partials (dense low-mid "thock" + crisp upper ring!)
       const modes = [
-        [980,  0.095, 0.048], // thick body mode
-        [1860, 0.072, 0.036], // upper hollow ring
-        [2940, 0.046, 0.023], // glossy face click
-        [4320, 0.026, 0.014], // bright ceramic sparkle
+        [490,  0.145 * bodyBoost, 0.064, true],  // weighted Bakelite thock
+        [670,  0.095 * bodyBoost, 0.048, true],  // dense low-mid resin body
+        [980,  0.090 * v,         0.044, false], // core body mode
+        [1840, 0.066 * v,         0.033, false], // hollow ceramic ring
+        [2880, 0.040 * v,         0.021, false], // glossy face click
+        [4200, 0.022 * v,         0.013, false], // subtle porcelain edge
       ];
-      for (const [freq, amp, dec] of modes) {
+      for (let i = 0; i < modes.length; i++) {
+        const [freq, amp, dec, isBody] = modes[i];
         const osc = this.ctx.createOscillator();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq * pitchScale * j, now);
-        osc.frequency.exponentialRampToValueAtTime(freq * pitchScale * j * 0.94, now + dec);
+        const f0 = freq * pitchScale * (isBody ? velPitch : lerp(1.06, 0.94, vNorm)) * j;
+        osc.frequency.setValueAtTime(f0, now);
+        osc.frequency.exponentialRampToValueAtTime(f0 * (isBody ? 0.86 : 0.94), now + dec);
         const og = this.ctx.createGain();
         og.gain.setValueAtTime(0.0001, now);
-        og.gain.linearRampToValueAtTime(amp * v, now + 0.0012);
+        og.gain.linearRampToValueAtTime(amp, now + (isBody ? 0.0018 : 0.0012));
         og.gain.exponentialRampToValueAtTime(0.0001, now + dec);
         osc.connect(og); og.connect(gOut);
         osc.start(now);
-        osc.stop(now + dec + 0.006);
+        osc.stop(now + dec + 0.008);
       }
     }
 
     playFeltThump(intensity = 1, pan = 0) {
       if (this.muted || !this.ctx || !this.noiseBuf) return;
       const now = this.ctx.currentTime;
-      const v = clamp(intensity, 0.3, 1.5);
+      const v = clamp(intensity, 0.25, 1.6);
       const gOut = this.ctx.createGain();
       gOut.gain.value = v;
-      this._route(gOut, pan, 0.22);
+      this._route(gOut, pan, 0.18);
 
-      // Plush velvet table mat thump
+      // Deep table-cabinet body thump (135Hz -> 42Hz, fast 3ms attack, warm chesty weight!)
       const osc = this.ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(148 + Math.random() * 20, now);
-      osc.frequency.exponentialRampToValueAtTime(52, now + 0.085);
+      osc.frequency.setValueAtTime(132 + Math.random() * 14, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.11);
       const og = this.ctx.createGain();
       og.gain.setValueAtTime(0.0001, now);
-      og.gain.linearRampToValueAtTime(0.18, now + 0.004);
-      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+      og.gain.linearRampToValueAtTime(0.36, now + 0.003);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.125);
       osc.connect(og); og.connect(gOut);
-      osc.start(now); osc.stop(now + 0.11);
+      osc.start(now); osc.stop(now + 0.14);
 
-      // Soft felt brush puff
+      // Low-passed felt-impact transient (~340Hz)
       const n = this.ctx.createBufferSource();
       n.buffer = this.noiseBuf;
       const lp = this.ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = 520;
+      lp.frequency.value = 340;
+      lp.Q.value = 0.85;
       const ng = this.ctx.createGain();
       ng.gain.setValueAtTime(0.0001, now);
-      ng.gain.linearRampToValueAtTime(0.08, now + 0.005);
-      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+      ng.gain.linearRampToValueAtTime(0.20, now + 0.003);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.062);
       n.connect(lp); lp.connect(ng); ng.connect(gOut);
       n.start(now, Math.random() * 0.5, 0.075);
     }
 
-    // Discards call this on initial toss; secondary bounce clacks fire from real tile impact!
+    // Discards hit with a louder, bassier thump + weighted ceramic thock; micro-bounce adds settle clack!
     playDiscard(pan = 0, intensity = 1) {
-      this.playFeltThump(intensity, pan);
-      this.playClack(0.96, 0.92, pan, intensity);
+      this.playFeltThump(intensity * 1.15, pan);
+      this.playClack(0.90, 0.96, pan, intensity);
     }
 
-    playBounce(pan = 0, intensity = 0.5) {
-      this.playFeltThump(intensity * 0.55, pan);
-      this.playClack(1.10 + Math.random() * 0.08, 0.55, pan, intensity);
+    playBounce(pan = 0, intensity = 0.45) {
+      this.playFeltThump(intensity * 0.36, pan);
+      this.playClack(1.12 + Math.random() * 0.08, 0.62, pan, intensity * 0.92);
     }
 
     playSlideTick(pan = 0) {
-      this.playClack(1.48, 0.16, pan, 0.42);
+      this.playClack(1.22, 0.22, pan, 0.50);
     }
 
     playPick(pan = 0) {
-      this.playClack(1.36, 0.34, pan, 0.65);
+      this.playFeltThump(0.26, pan);
+      this.playClack(0.98 + Math.random() * 0.07, 0.42, pan, 0.78);
     }
 
     playBoop() {
@@ -917,12 +968,20 @@
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 1024, 1024);
 
-    // Subtle woven velvet felt speckles
+    // Subtle woven velvet felt directional twill + speckles
+    ctx.lineWidth = 1;
+    for (let y = 0; y < 1024; y += 6) {
+      ctx.strokeStyle = (y % 12 === 0) ? 'rgba(255,232,240,0.032)' : 'rgba(98,26,54,0.035)';
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(1024, y);
+      ctx.stroke();
+    }
     for (let i = 0; i < 18000; i++) {
       const x = Math.random() * 1024;
       const y = Math.random() * 1024;
       const light = Math.random() > 0.5;
-      ctx.fillStyle = light ? 'rgba(255,235,242,0.06)' : 'rgba(110,30,60,0.06)';
+      ctx.fillStyle = light ? 'rgba(255,235,242,0.065)' : 'rgba(110,30,60,0.065)';
       ctx.fillRect(x, y, 2, 2);
     }
 
@@ -1034,40 +1093,40 @@
 
     // 4 Illuminated seat turn LEDs (Pink active turn indicator across all views!)
     const ledPositions = [
-      { x: 256, y: 424, w: 120, h: 20, label: 'E • YOU' },
-      { x: 424, y: 256, w: 20, h: 120, label: 'S' },
-      { x: 256, y: 88,  w: 120, h: 20, label: 'W' },
-      { x: 88,  y: 256, w: 20, h: 120, label: 'N' },
+      { x: 256, y: 446, w: 154, h: 24 },
+      { x: 446, y: 256, w: 24,  h: 154 },
+      { x: 256, y: 66,  w: 154, h: 24 },
+      { x: 66,  y: 256, w: 24,  h: 154 },
     ];
     ledPositions.forEach((lp, i) => {
       const active = i === activeSeat;
       ctx.save();
       if (active) {
-        ctx.shadowColor = '#ff4d94';
-        ctx.shadowBlur = 28;
-        ctx.fillStyle = '#ff6aa6';
+        ctx.shadowColor = '#ff2a85';
+        ctx.shadowBlur = 32;
+        ctx.fillStyle = '#ff4b98';
       } else {
         ctx.fillStyle = 'rgba(130, 58, 86, 0.22)';
       }
-      roundRectPath(ctx, lp.x - lp.w / 2, lp.y - lp.h / 2, lp.w, lp.h, 10);
+      roundRectPath(ctx, lp.x - lp.w / 2, lp.y - lp.h / 2, lp.w, lp.h, 12);
       ctx.fill();
       ctx.restore();
     });
 
-    // Digital readout of remaining wall tiles
+    // Digital readout of remaining wall tiles (positioned clear of the glowing pink LED bar!)
     ctx.fillStyle = '#471d2f';
-    roundRectPath(ctx, 198, 356, 116, 44, 10);
+    roundRectPath(ctx, 200, 354, 112, 42, 10);
     ctx.fill();
     ctx.fillStyle = '#ffd1e5';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '800 26px "Consolas", "Courier New", monospace';
-    ctx.fillText(isShuffling ? 'MIX' : String(remaining).padStart(3, ' '), 256, 379);
+    ctx.font = '800 25px "Consolas", "Courier New", monospace';
+    ctx.fillText(isShuffling ? 'MIX' : String(remaining).padStart(3, ' '), 256, 376);
 
-    // Subtle engraved brand text
-    ctx.fillStyle = '#9c4c6a';
+    // Crisp engraved brand text positioned above dice dome lip
+    ctx.fillStyle = '#7e3350';
     ctx.font = '800 20px "Segoe UI", sans-serif';
-    ctx.fillText('PEONY AUTO', 256, 136);
+    ctx.fillText('PEONY AUTO', 256, 118);
 
     return true;
   }
@@ -1076,27 +1135,159 @@
   // 5. WEBGL 3D ENGINE (Rounded-Bevel Tiles, Pink Auto-Table, Dice, Shadows)
   // =========================================================================
 
+  // Static material palettes & geometry constants (zero per-frame allocations!)
+  const R_CABINET_COL   = new Float32Array([0.94, 0.60, 0.72, 1.0]);
+  const R_BASE_TRIM     = new Float32Array([0.89, 0.69, 0.58, 1.0]);
+  const R_RAIL_COL      = new Float32Array([0.96, 0.65, 0.76, 1.0]);
+  const R_GOLD_TRIM     = new Float32Array([0.92, 0.73, 0.61, 1.0]);
+  const R_COASTER_OUTER = new Float32Array([0.95, 0.81, 0.74, 1.0]);
+  const R_COASTER_INNER = new Float32Array([0.85, 0.47, 0.61, 1.0]);
+  const R_WHITE         = new Float32Array([1.0, 1.0, 1.0, 1.0]);
+  const R_PIT_COL       = new Float32Array([0.16, 0.05, 0.10, 1.0]);
+  const R_SLOT_OPEN_COL = new Float32Array([0.28, 0.10, 0.17, 1.0]);
+  const R_SLOT_SHUT_COL = new Float32Array([0.81, 0.46, 0.59, 1.0]);
+  const R_CONSOLE_BODY  = new Float32Array([0.95, 0.77, 0.84, 1.0]);
+  const R_DOME_COL      = new Float32Array([1.0, 0.96, 0.98, 0.24]);
+  const R_DROP_OK       = new Float32Array([1.0, 0.88, 0.94, 0.34]);
+  const R_DROP_BLOCK    = new Float32Array([0.98, 0.76, 0.22, 0.30]);
+  const R_CAB_SHADOW    = new Float32Array([0.40, 0.11, 0.22, 0.28]);
+  const R_DISCARD_HALO  = new Float32Array([1.0, 0.42, 0.68, 0.46]);
+  const R_LED_HALO      = new Float32Array([1.0, 0.22, 0.56, 0.68]);
+  const R_LED_RING_HALO = new Float32Array([1.0, 0.34, 0.66, 0.44]);
+  const R_JIN_HALO      = new Float32Array([1.0, 0.76, 0.22, 0.34]);
+  const R_COASTERS      = [[10.5, 10.5], [-10.5, 10.5], [10.5, -10.5], [-10.5, -10.5]];
+  const R_LED_SLOTS     = [
+    [0.0,  1.28, 1.56, 0.60],
+    [1.28, 0.0,  0.60, 1.56],
+    [0.0, -1.28, 1.56, 0.60],
+    [-1.28, 0.0, 0.60, 1.56],
+  ];
+
+  // Shared GLSL ES 1.00 PBR helpers (ACES filmic + sRGB + Schlick Fresnel + PCF shadow map)
+  const GLSL_PREC = `
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+    #else
+      precision mediump float;
+    #endif
+  `;
+  const GLSL_PBR_COMMON = `
+    vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+    vec3 toSRGB(vec3 c) { return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)); }
+    vec3 acesFilm(vec3 x) {
+      vec3 e = x * 0.86;
+      return clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), 0.0, 1.0);
+    }
+    float schlickF(float cosT, float f0) {
+      return f0 + (1.0 - f0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+    }
+    vec3 schlickF3(float cosT, vec3 f0) {
+      return f0 + (1.0 - f0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+    }
+    float sampleShadow(sampler2D sMap, vec4 lightClip, float ndl, float usePcf) {
+      vec3 proj = lightClip.xyz / max(lightClip.w, 0.0001);
+      proj = proj * 0.5 + 0.5;
+      if (proj.x < 0.002 || proj.x > 0.998 || proj.y < 0.002 || proj.y > 0.998 || proj.z > 0.999) return 1.0;
+      float bias = max(0.0030 * (1.0 - ndl), 0.0011);
+      float cur = proj.z - bias;
+      if (usePcf < 0.5) {
+        return (cur <= texture2D(sMap, proj.xy).r) ? 1.0 : 0.0;
+      }
+      float texel = 1.0 / 1024.0;
+      float sum = 0.0;
+      for (int ox = -1; ox <= 1; ox++) {
+        for (int oy = -1; oy <= 1; oy++) {
+          float d = texture2D(sMap, proj.xy + vec2(float(ox), float(oy)) * (texel * 1.35)).r;
+          sum += (cur <= d) ? 1.0 : 0.0;
+        }
+      }
+      return sum / 9.0;
+    }
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+  `;
+
   class Renderer3D {
     constructor(canvas) {
       this.canvas = canvas;
-      this.gl = canvas.getContext('webgl2', { antialias: true, alpha: true })
-             || canvas.getContext('webgl', { antialias: true, alpha: true });
+      const opts = { antialias: true, alpha: true, powerPreference: 'high-performance' };
+      this.gl = canvas.getContext('webgl2', opts)
+             || canvas.getContext('webgl', opts)
+             || canvas.getContext('experimental-webgl', opts);
       if (!this.gl) {
         document.getElementById('webgl-error').style.display = 'flex';
         throw new Error('WebGL unavailable');
       }
       const gl = this.gl;
+      this.isWebGL2 = (typeof WebGL2RenderingContext !== 'undefined') && (gl instanceof WebGL2RenderingContext);
+      this.instExt = this.isWebGL2 ? null : gl.getExtension('ANGLE_instanced_arrays');
+      this.hasInstancing = this.isWebGL2 || Boolean(this.instExt);
+      this.vaoExt = this.isWebGL2 ? null : gl.getExtension('OES_vertex_array_object');
+      this.depthTexExt = this.isWebGL2 ? null : gl.getExtension('WEBGL_depth_texture');
+
+      this.shadowSize = 1024;
+      this.shadowSupported = false;
+      this.graphicsMode = 'high';
+      try {
+        const saved = localStorage.getItem('peony_gfx_mode');
+        if (saved === 'fast' || saved === 'high') this.graphicsMode = saved;
+      } catch (_) {}
+
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
+      // Pre-allocated zero-GC matrices & scratch vectors
       this.projMat = M4.create();
       this.viewMat = M4.create();
       this.vpMat = M4.create();
       this.invVpMat = M4.create();
       this.modelMat = M4.create();
+      this._lightProj = M4.create();
+      this._lightView = M4.create();
+      this._lightVP = M4.create();
+
+      this._eye = new Float32Array(3);
+      this._lookTarget = new Float32Array(3);
+      this._up = new Float32Array([0, 1, 0]);
+      this._tmpPos = new Float32Array(3);
+      this._shPos = new Float32Array([0, 0.012, 0]);
+      this._colorTmp = new Float32Array(4);
+      this._lightTarget = new Float32Array([0, 0, 0]);
+
+      const lx = 0.42, ly = 0.96, lz = 0.50;
+      const ll = Math.hypot(lx, ly, lz);
+      this._lightDir = new Float32Array([lx / ll, ly / ll, lz / ll]);
+      this._lightEye = new Float32Array([this._lightDir[0] * 22.0, this._lightDir[1] * 22.0, this._lightDir[2] * 22.0]);
+      M4.ortho(this._lightProj, -12.8, 12.8, -12.8, 12.8, 2.0, 48.0);
+      M4.lookAt(this._lightView, this._lightEye, this._lightTarget, this._up);
+      M4.multiply(this._lightVP, this._lightProj, this._lightView);
+
+      // Pre-allocated per-instance GPU staging arrays (max 144 tiles, zero per-frame allocations!)
+      this._instCols = new Float32Array(144 * 16);
+      this._instCell = new Float32Array(144 * 2);
+      this._instFlags = new Float32Array(144 * 4);
+      this._instAO = new Float32Array(144 * 2);
+      this._shCols = new Float32Array(144 * 16);
+      this._shAlpha = new Float32Array(144);
+      this._visibleTiles = new Array(144);
+      this._jinTiles = new Array(16);
+      this._lastActionBarBottom = -1;
+      this._actionBarEl = null;
+
+      this.renderStats = {
+        drawCalls: 0,
+        tileCount: 0,
+        instanced: this.hasInstancing,
+        webgl2: this.isWebGL2,
+        shadows: false,
+        mode: this.graphicsMode,
+      };
 
       // Camera spherical coords (closer default for bigger, crisper tiles!)
       this.camYaw = 0;
@@ -1110,7 +1301,43 @@
 
       this._initShaders();
       this._initMeshes();
+      this._initInstanceBuffers();
+      this._initVAOs();
       this._initTextures();
+      this._initShadowMap();
+      this.resize();
+    }
+
+    _createVAO() {
+      if (this.isWebGL2) return this.gl.createVertexArray();
+      return this.vaoExt ? this.vaoExt.createVertexArrayOES() : null;
+    }
+
+    _bindVAO(vao) {
+      if (this.isWebGL2) this.gl.bindVertexArray(vao);
+      else if (this.vaoExt) this.vaoExt.bindVertexArrayOES(vao);
+    }
+
+    _attribDivisor(loc, div) {
+      if (loc < 0) return;
+      if (this.isWebGL2) this.gl.vertexAttribDivisor(loc, div);
+      else if (this.instExt) this.instExt.vertexAttribDivisorANGLE(loc, div);
+    }
+
+    _drawInstanced(count, instances) {
+      if (this.isWebGL2) this.gl.drawElementsInstanced(this.gl.TRIANGLES, count, this.gl.UNSIGNED_SHORT, 0, instances);
+      else this.instExt.drawElementsInstancedANGLE(this.gl.TRIANGLES, count, this.gl.UNSIGNED_SHORT, 0, instances);
+    }
+
+    useShadows() {
+      return this.shadowSupported && this.graphicsMode === 'high';
+    }
+
+    setGraphicsMode(mode) {
+      const m = mode === 'fast' ? 'fast' : 'high';
+      this.graphicsMode = m;
+      this.renderStats.mode = m;
+      try { localStorage.setItem('peony_gfx_mode', m); } catch (_) {}
       this.resize();
     }
 
@@ -1139,168 +1366,329 @@
 
     _initShaders() {
       const gl = this.gl;
-      const tileVS = `
+
+      // Tile vertex shader generator (instanced & non-instanced share identical tileFS!)
+      const makeTileVS = (instanced) => instanced ? `
+        attribute vec3 aPos;
+        attribute vec3 aNorm;
+        attribute vec2 aUV;
+        attribute float aPart;
+        attribute vec4 aInstCol0;
+        attribute vec4 aInstCol1;
+        attribute vec4 aInstCol2;
+        attribute vec4 aInstCol3;
+        attribute vec2 aInstCell;
+        attribute vec4 aInstFlags;
+        attribute vec2 aInstAO;
+        uniform mat4 uVP;
+        uniform mat4 uLightVP;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalPos;
+        varying vec3 vNorm;
+        varying vec2 vUV;
+        varying float vPart;
+        varying vec2 vCellOffset;
+        varying vec4 vFlags;
+        varying vec2 vEdgeAO;
+        varying vec4 vLightPos;
+        void main() {
+          mat4 model = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
+          vec4 wp = model * vec4(aPos, 1.0);
+          vWorldPos = wp.xyz;
+          vLocalPos = aPos;
+          vNorm = normalize(mat3(model[0].xyz, model[1].xyz, model[2].xyz) * aNorm);
+          vUV = aUV;
+          vPart = aPart;
+          vCellOffset = aInstCell;
+          vFlags = aInstFlags;
+          vEdgeAO = aInstAO;
+          vLightPos = uLightVP * wp;
+          gl_Position = uVP * wp;
+        }
+      ` : `
         attribute vec3 aPos;
         attribute vec3 aNorm;
         attribute vec2 aUV;
         attribute float aPart;
         uniform mat4 uVP;
+        uniform mat4 uLightVP;
         uniform mat4 uModel;
+        uniform vec2 uCellOffset;
+        uniform vec4 uFlags;
+        uniform vec2 uEdgeAO;
         varying vec3 vWorldPos;
+        varying vec3 vLocalPos;
         varying vec3 vNorm;
         varying vec2 vUV;
         varying float vPart;
+        varying vec2 vCellOffset;
+        varying vec4 vFlags;
+        varying vec2 vEdgeAO;
+        varying vec4 vLightPos;
         void main() {
           vec4 wp = uModel * vec4(aPos, 1.0);
           vWorldPos = wp.xyz;
+          vLocalPos = aPos;
           vNorm = normalize(mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNorm);
           vUV = aUV;
           vPart = aPart;
+          vCellOffset = uCellOffset;
+          vFlags = uFlags;
+          vEdgeAO = uEdgeAO;
+          vLightPos = uLightVP * wp;
           gl_Position = uVP * wp;
         }
       `;
-      const tileFS = `
-        precision mediump float;
+
+      const tileFS = GLSL_PREC + GLSL_PBR_COMMON + `
         varying vec3 vWorldPos;
+        varying vec3 vLocalPos;
         varying vec3 vNorm;
         varying vec2 vUV;
         varying float vPart;
+        varying vec2 vCellOffset;
+        varying vec4 vFlags;   // (isJin, glow, hint, dim)
+        varying vec2 vEdgeAO;  // (aoLeft, aoRight)
+        varying vec4 vLightPos;
+
         uniform sampler2D uTex;
-        uniform vec2 uCellOffset;
+        uniform sampler2D uShadowMap;
         uniform vec2 uCellSize;
         uniform vec2 uBackOffset;
         uniform vec3 uEyePos;
-        uniform float uIsJin;
-        uniform float uGlow;
-        uniform float uHint;
+        uniform vec3 uLightDir;
         uniform float uTime;
-        uniform float uDim;
+        uniform float uUseShadow;
+        uniform float uQuality; // 1.0 = High, 0.0 = Fast
 
         void main() {
+          float isJin = vFlags.x;
+          float glow = vFlags.y;
+          float hint = vFlags.z;
+          float dim = vFlags.w;
+
           vec3 N = normalize(vNorm);
           vec3 V = normalize(uEyePos - vWorldPos);
-
-          // 3-point warm studio lighting (peach key + lavender fill + pearl rim)
-          vec3 Lkey = normalize(vec3(0.42, 0.96, 0.50));
+          vec3 Lkey = normalize(uLightDir);
           vec3 Lfill = normalize(vec3(-0.68, 0.52, -0.32));
           vec3 Lrim = normalize(vec3(-0.15, 0.62, -0.82));
-          vec3 Hkey = normalize(Lkey + V);
-          vec3 Hrim = normalize(Lrim + V);
 
-          float dKey = max(dot(N, Lkey), 0.0);
-          float dFill = max(dot(N, Lfill), 0.0);
-          float hemi = 0.5 + 0.5 * N.y;
-          float specPow = vPart > 1.5 ? 72.0 : 48.0;
-          float spec = pow(max(dot(N, Hkey), 0.0), specPow);
-          float specRim = pow(max(dot(N, Hrim), 0.0), 28.0) * 0.25;
-          float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-
-          vec3 baseCol;
-          float alpha = 1.0;
+          vec3 baseSrgb;
+          float rough = 0.22;
+          float metallic = 0.0;
+          float ao = 1.0;
+          float sssAmt = 0.22;
+          vec3 sssTint = vec3(1.0, 0.72, 0.56);
+          vec3 emissive = vec3(0.0);
 
           if (vPart > 0.5 && vPart < 1.5) {
-            // Front tile face from atlas
-            vec2 uv = uCellOffset + vUV * uCellSize;
-            baseCol = texture2D(uTex, uv).rgb;
-            if (uIsJin > 0.5) {
-              // Animated diagonal metallic champagne-gold sheen on Gold/Jin wildcard!
+            // Front porcelain tile face with satin carved engraving micro-bump!
+            vec2 padMin = vCellOffset + vec2(0.002);
+            vec2 padMax = vCellOffset + uCellSize - vec2(0.002);
+            vec2 uv = clamp(vCellOffset + vUV * uCellSize, padMin, padMax);
+            baseSrgb = texture2D(uTex, uv).rgb;
+            float lum = dot(baseSrgb, vec3(0.299, 0.587, 0.114));
+
+            if (uQuality > 0.5) {
+              // 2-tap luminance gradient derives realistic carved Mahjong ink recess!
+              vec2 du = vec2(0.0014, 0.0);
+              vec2 dv = vec2(0.0, 0.0018);
+              float lumX = dot(texture2D(uTex, clamp(uv + du, padMin, padMax)).rgb, vec3(0.299, 0.587, 0.114));
+              float lumY = dot(texture2D(uTex, clamp(uv + dv, padMin, padMax)).rgb, vec3(0.299, 0.587, 0.114));
+              float gx = (lum - lumX) * 2.2;
+              float gy = (lum - lumY) * 2.2;
+              // Tangent-aligned perturbation for face plane normal (valid across all tile orientations)
+              vec3 T = normalize(cross(abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0), N));
+              vec3 B = cross(N, T);
+              N = normalize(N + T * gx * 0.24 + B * gy * 0.24);
+              // Darken carved ink grooves softly & give them satin matte roughness vs glossy ivory
+              ao *= mix(0.84, 1.0, smoothstep(0.25, 0.88, lum));
+              rough = mix(0.40, 0.17, smoothstep(0.25, 0.88, lum));
+            } else {
+              rough = 0.20;
+            }
+
+            if (isJin > 0.5) {
               float edge = max(abs(vUV.x - 0.5), abs(vUV.y - 0.5));
               float sweep = 0.5 + 0.5 * sin(uTime * 3.8 - (vUV.x * 5.0 + vUV.y * 5.0));
-              float foil = smoothstep(0.68, 1.0, sweep);
-              if (edge > 0.41) {
-                baseCol = mix(baseCol, vec3(0.99, 0.78, 0.22), 0.78 + 0.20 * sweep);
-                baseCol += vec3(0.28, 0.20, 0.05) * foil;
+              float foil = smoothstep(0.66, 1.0, sweep);
+              if (edge > 0.405) {
+                baseSrgb = mix(baseSrgb, vec3(0.99, 0.78, 0.22), 0.82 + 0.16 * sweep);
+                rough = 0.14;
+                metallic = 0.68;
+                // Subtle HDR emissive champagne-gold Jin border glow (rolls off softly through ACES)
+                emissive += vec3(0.32, 0.20, 0.04) * (0.45 + 0.55 * foil);
               } else {
-                baseCol = mix(baseCol, vec3(1.0, 0.94, 0.68), 0.12 + 0.12 * sweep);
+                baseSrgb = mix(baseSrgb, vec3(1.0, 0.93, 0.66), 0.10 + 0.10 * sweep);
               }
             }
           } else if (vPart > 1.5) {
-            // Glossy blush-pink acrylic back layer with rich pearl sheen!
+            // Glossy blush-pink acrylic back layer (Bakelite/acrylic translucency & crisp polish!)
             vec2 uv = uBackOffset + vUV * uCellSize;
-            baseCol = vPart > 2.5 ? vec3(0.95, 0.58, 0.72) : texture2D(uTex, uv).rgb;
-            if (uIsJin > 0.5 && vPart > 2.5) {
-              baseCol = mix(baseCol, vec3(0.97, 0.76, 0.28), 0.46);
+            baseSrgb = vPart > 2.5 ? vec3(0.95, 0.57, 0.71) : texture2D(uTex, uv).rgb;
+            rough = vPart > 2.5 ? 0.14 : 0.11;
+            sssAmt = 0.34;
+            sssTint = vec3(1.0, 0.34, 0.56);
+            if (isJin > 0.5 && vPart > 2.5) {
+              baseSrgb = mix(baseSrgb, vec3(0.96, 0.74, 0.24), 0.50);
+              metallic = 0.45;
+              emissive += vec3(0.18, 0.11, 0.02);
             }
           } else {
-            // Warm ivory pearl body/sides
-            baseCol = vec3(1.0, 0.968, 0.948);
-            if (uIsJin > 0.5) {
+            // Warm creamy porcelain body & sides (toned down so whites never blow out)
+            baseSrgb = vec3(0.955, 0.916, 0.888);
+            rough = 0.23;
+            sssAmt = 0.28;
+            sssTint = vec3(1.0, 0.78, 0.62);
+            // Subtle seam AO right where ivory meets the pink acrylic back layer (z = -0.07)
+            float seam = 1.0 - smoothstep(0.0, 0.08, abs(vLocalPos.z + 0.07));
+            ao *= (1.0 - seam * 0.10);
+            if (isJin > 0.5) {
               float shim = 0.5 + 0.5 * sin(uTime * 3.8);
-              baseCol = mix(baseCol, vec3(1.0, 0.87, 0.46), 0.48 + 0.18 * shim);
+              baseSrgb = mix(baseSrgb, vec3(1.0, 0.85, 0.42), 0.48 + 0.18 * shim);
+              metallic = 0.35;
+              emissive += vec3(0.14, 0.09, 0.015) * (0.4 + 0.6 * shim);
             }
           }
 
-          vec3 ambient = baseCol * mix(vec3(0.75, 0.62, 0.72), vec3(1.0, 0.96, 0.97), hemi);
-          vec3 lit = ambient * 0.62
-            + baseCol * vec3(1.0, 0.965, 0.93) * dKey * 0.42
-            + baseCol * vec3(0.92, 0.86, 0.96) * dFill * 0.14;
-          vec3 col = lit
-            + vec3(1.0, 0.97, 0.95) * spec * (vPart > 1.5 ? 0.40 : 0.26)
-            + vec3(1.0, 0.89, 0.94) * (fres * 0.13 + specRim * (vPart > 1.5 ? 0.55 : 0.30));
+          // Contact / crevice AO between side-by-side tiles in racks, walls, and melds!
+          float leftCrevice = smoothstep(-0.18, -0.44, vLocalPos.x) * vEdgeAO.x;
+          float rightCrevice = smoothstep(0.18, 0.44, vLocalPos.x) * vEdgeAO.y;
+          ao *= (1.0 - max(leftCrevice, rightCrevice) * 0.22);
+          // Felt ground contact AO
+          ao *= mix(0.84, 1.0, smoothstep(-0.02, 0.36, vWorldPos.y));
 
-          if (uGlow > 0.01) {
-            col = mix(col, vec3(1.0, 0.80, 0.90), uGlow * 0.26);
-            col += vec3(1.0, 0.66, 0.84) * fres * uGlow * 0.48;
+          vec3 baseCol = toLinear(baseSrgb);
+          float ndl = max(dot(N, Lkey), 0.0);
+          float ndv = max(dot(N, V), 0.0);
+          float shadow = (uUseShadow > 0.5) ? sampleShadow(uShadowMap, vLightPos, ndl, uQuality) : 1.0;
+
+          // Fake Subsurface Scattering: wrap diffuse + view-dependent back-scatter translucency!
+          float wrap = sssAmt;
+          float diffWrap = max((dot(N, Lkey) + wrap) / (1.0 + wrap), 0.0);
+          float backScatter = pow(clamp(dot(V, -Lkey), 0.0, 1.0), 3.0) * (1.0 - metallic) * sssAmt;
+          float dFill = max(dot(N, Lfill), 0.0);
+          float hemi = 0.5 + 0.5 * N.y;
+
+          // Dual-lobe lacquer / satin GGX-inspired specular
+          vec3 Hkey = normalize(Lkey + V);
+          vec3 Hrim = normalize(Lrim + V);
+          float specPow = mix(96.0, 14.0, rough * rough);
+          float specAmp = mix(0.54, 0.10, rough);
+          float spec = pow(max(dot(N, Hkey), 0.0001), specPow) * specAmp;
+          float clearcoat = pow(max(dot(N, Hkey), 0.0001), specPow * 2.2) * (1.0 - rough) * 0.26;
+          float specRim = pow(max(dot(N, Hrim), 0.0001), 24.0) * (vPart > 1.5 ? 0.18 : 0.09);
+
+          vec3 f0 = mix(vec3(vPart > 1.5 ? 0.048 : 0.040), baseCol, metallic);
+          vec3 F = schlickF3(ndv, f0);
+
+          vec3 diffAlb = baseCol * (1.0 - metallic * 0.65);
+          vec3 ambColor = mix(vec3(0.56, 0.40, 0.50), vec3(1.0, 0.94, 0.96), hemi);
+          // Softer shadow floor keeps porcelain pastel-rose rather than muddy black
+          float keyVis = mix(0.46, 1.0, shadow);
+
+          vec3 col = diffAlb * ambColor * 0.45 * ao
+            + diffAlb * vec3(0.96, 0.89, 0.83) * diffWrap * 0.62 * keyVis
+            + baseCol * sssTint * backScatter * 0.46 * keyVis
+            + diffAlb * vec3(0.84, 0.78, 0.94) * dFill * 0.17 * ao
+            + mix(vec3(0.98, 0.93, 0.90), baseCol, metallic) * (spec + clearcoat) * 0.84 * keyVis
+            + vec3(1.0, 0.88, 0.93) * (F * 0.24 + specRim * ao)
+            + emissive;
+
+          if (glow > 0.01) {
+            col = mix(col, toLinear(vec3(1.0, 0.66, 0.82)), glow * 0.34);
+            col += vec3(1.05, 0.42, 0.68) * (F * 0.85 + 0.08) * glow;
           }
-          if (uHint > 0.01) {
+          if (hint > 0.01) {
             float p = 0.55 + 0.45 * sin(uTime * 6.5);
-            col = mix(col, vec3(0.28, 0.94, 0.74), uHint * 0.28 * p);
-            col += vec3(0.20, 0.90, 0.68) * fres * uHint * 0.35 * p;
+            col = mix(col, toLinear(vec3(0.24, 0.94, 0.72)), hint * 0.26 * p);
+            col += vec3(0.14, 0.78, 0.54) * F * hint * 0.42 * p;
           }
-          col *= (1.0 - uDim * 0.24);
-          gl_FragColor = vec4(col, alpha);
+          col *= (1.0 - dim * 0.26);
+
+          gl_FragColor = vec4(toSRGB(acesFilm(col)), 1.0);
         }
       `;
-      this.tileProg = this._makeProgram(tileVS, tileFS);
-      this.tileLocs = {
-        aPos: gl.getAttribLocation(this.tileProg, 'aPos'),
-        aNorm: gl.getAttribLocation(this.tileProg, 'aNorm'),
-        aUV: gl.getAttribLocation(this.tileProg, 'aUV'),
-        aPart: gl.getAttribLocation(this.tileProg, 'aPart'),
-        uVP: gl.getUniformLocation(this.tileProg, 'uVP'),
-        uModel: gl.getUniformLocation(this.tileProg, 'uModel'),
-        uTex: gl.getUniformLocation(this.tileProg, 'uTex'),
-        uCellOffset: gl.getUniformLocation(this.tileProg, 'uCellOffset'),
-        uCellSize: gl.getUniformLocation(this.tileProg, 'uCellSize'),
-        uBackOffset: gl.getUniformLocation(this.tileProg, 'uBackOffset'),
-        uEyePos: gl.getUniformLocation(this.tileProg, 'uEyePos'),
-        uIsJin: gl.getUniformLocation(this.tileProg, 'uIsJin'),
-        uGlow: gl.getUniformLocation(this.tileProg, 'uGlow'),
-        uHint: gl.getUniformLocation(this.tileProg, 'uHint'),
-        uTime: gl.getUniformLocation(this.tileProg, 'uTime'),
-        uDim: gl.getUniformLocation(this.tileProg, 'uDim'),
-      };
+
+      const bindTileLocs = (prog) => ({
+        aPos: gl.getAttribLocation(prog, 'aPos'),
+        aNorm: gl.getAttribLocation(prog, 'aNorm'),
+        aUV: gl.getAttribLocation(prog, 'aUV'),
+        aPart: gl.getAttribLocation(prog, 'aPart'),
+        aInstCol0: gl.getAttribLocation(prog, 'aInstCol0'),
+        aInstCol1: gl.getAttribLocation(prog, 'aInstCol1'),
+        aInstCol2: gl.getAttribLocation(prog, 'aInstCol2'),
+        aInstCol3: gl.getAttribLocation(prog, 'aInstCol3'),
+        aInstCell: gl.getAttribLocation(prog, 'aInstCell'),
+        aInstFlags: gl.getAttribLocation(prog, 'aInstFlags'),
+        aInstAO: gl.getAttribLocation(prog, 'aInstAO'),
+        uVP: gl.getUniformLocation(prog, 'uVP'),
+        uLightVP: gl.getUniformLocation(prog, 'uLightVP'),
+        uModel: gl.getUniformLocation(prog, 'uModel'),
+        uCellOffset: gl.getUniformLocation(prog, 'uCellOffset'),
+        uFlags: gl.getUniformLocation(prog, 'uFlags'),
+        uEdgeAO: gl.getUniformLocation(prog, 'uEdgeAO'),
+        uTex: gl.getUniformLocation(prog, 'uTex'),
+        uShadowMap: gl.getUniformLocation(prog, 'uShadowMap'),
+        uCellSize: gl.getUniformLocation(prog, 'uCellSize'),
+        uBackOffset: gl.getUniformLocation(prog, 'uBackOffset'),
+        uEyePos: gl.getUniformLocation(prog, 'uEyePos'),
+        uLightDir: gl.getUniformLocation(prog, 'uLightDir'),
+        uTime: gl.getUniformLocation(prog, 'uTime'),
+        uUseShadow: gl.getUniformLocation(prog, 'uUseShadow'),
+        uQuality: gl.getUniformLocation(prog, 'uQuality'),
+      });
+
+      this.tileProg = this._makeProgram(makeTileVS(this.hasInstancing), tileFS);
+      this.tileLocs = bindTileLocs(this.tileProg);
 
       const solidVS = `
         attribute vec3 aPos;
         attribute vec3 aNorm;
         attribute vec2 aUV;
         uniform mat4 uVP;
+        uniform mat4 uLightVP;
         uniform mat4 uModel;
         varying vec3 vWorldPos;
         varying vec3 vNorm;
         varying vec2 vUV;
+        varying vec4 vLightPos;
         void main() {
           vec4 wp = uModel * vec4(aPos, 1.0);
           vWorldPos = wp.xyz;
           vNorm = normalize(mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNorm);
           vUV = aUV;
+          vLightPos = uLightVP * wp;
           gl_Position = uVP * wp;
         }
       `;
-      const solidFS = `
-        precision mediump float;
+      const solidFS = GLSL_PREC + GLSL_PBR_COMMON + `
         varying vec3 vWorldPos;
         varying vec3 vNorm;
         varying vec2 vUV;
+        varying vec4 vLightPos;
         uniform sampler2D uTex;
+        uniform sampler2D uShadowMap;
         uniform float uUseTex;
         uniform vec4 uColor;
         uniform vec3 uEyePos;
+        uniform vec3 uLightDir;
         uniform float uSpecPow;
         uniform float uSpecAmp;
-        uniform float uSoftShadow;
+        uniform float uSoftShadow; // 0 = lit PBR, 1 = soft oval decal, 2 = Gaussian emissive glow
+        uniform float uMatType;    // 0 = lacquer, 1 = velvet felt, 2 = rose-gold metal, 3 = console plate, 4 = acrylic dome
+        uniform float uUseShadow;
+        uniform float uQuality;
+        uniform float uPitOpen;
+
         void main() {
+          if (uSoftShadow > 1.5) {
+            vec2 p = (vUV - 0.5) * 2.0;
+            float d2 = dot(p, p);
+            float a = exp(-d2 * 3.6) * smoothstep(1.0, 0.25, sqrt(d2)) * uColor.a;
+            gl_FragColor = vec4(uColor.rgb, a);
+            return;
+          }
           if (uSoftShadow > 0.5) {
             vec2 p = (vUV - 0.5) * 2.0;
             float d = length(p);
@@ -1308,33 +1696,101 @@
             gl_FragColor = vec4(uColor.rgb, a);
             return;
           }
+
           vec3 N = normalize(vNorm);
           vec3 V = normalize(uEyePos - vWorldPos);
-          vec3 Lkey = normalize(vec3(0.40, 0.96, 0.48));
+          vec3 Lkey = normalize(uLightDir);
           vec3 Lfill = normalize(vec3(-0.65, 0.52, -0.35));
           vec3 H = normalize(Lkey + V);
-          float dKey = max(dot(N, Lkey), 0.0);
+
+          vec4 tex = uUseTex > 0.5 ? texture2D(uTex, vUV) : vec4(1.0);
+          vec3 baseSrgb = tex.rgb * uColor.rgb;
+          float ao = 1.0;
+          float metallic = 0.0;
+          float alpha = tex.a * uColor.a;
+          float specPow = uSpecPow;
+          float specAmp = uSpecAmp;
+          vec3 emissive = vec3(0.0);
+          float velvetSheen = 0.0;
+
+          if (uMatType > 0.5 && uMatType < 1.5) {
+            // Velvet felt: woven twill micro-bump, matte roughness, richer rose-velvet depth, pit & rail corner AO!
+            if (uQuality > 0.5) {
+              float distFade = 1.0 - smoothstep(14.0, 32.0, length(uEyePos - vWorldPos));
+              vec2 wp = vWorldPos.xz;
+              float wx = sin(wp.x * 26.0 + wp.y * 8.0) * 0.5;
+              float wz = sin(wp.y * 26.0 - wp.x * 6.0) * 0.5;
+              float grain = (hash21(floor(wp * 18.0)) - 0.5) * 0.85;
+              N = normalize(N + vec3((wx + grain) * 0.068 * distFade, 0.0, (wz - grain) * 0.068 * distFade));
+            }
+            float rPool = length(vUV - 0.5);
+            baseSrgb *= vec3(0.94, 0.79, 0.86) * mix(1.03, 0.78, smoothstep(0.06, 0.72, rPool));
+            // Cabinet rail perimeter & 4-corner AO
+            float edgeMax = max(abs(vWorldPos.x), abs(vWorldPos.z));
+            float railAO = smoothstep(8.2, 9.68, edgeMax);
+            float cornerAO = smoothstep(7.8, 9.65, abs(vWorldPos.x)) * smoothstep(7.8, 9.65, abs(vWorldPos.z));
+            ao *= (1.0 - railAO * 0.24 - cornerAO * 0.16);
+            // Recessed center elevator pit crevice AO
+            float pitEdge = max(abs(vWorldPos.x), abs(vWorldPos.z));
+            float pitRing = smoothstep(2.20, 1.72, pitEdge) * smoothstep(1.38, 1.66, pitEdge);
+            ao *= (1.0 - pitRing * (0.16 + 0.34 * uPitOpen));
+            velvetSheen = 0.13;
+          } else if (uMatType > 1.5 && uMatType < 2.5) {
+            // Satin brushed rose-gold metallic trim (no high-frequency diagonal aliasing!)
+            metallic = 0.72;
+            float brush = (sin(vWorldPos.x * 9.0) * cos(vWorldPos.z * 9.0) * 0.5 + 0.5);
+            specPow = mix(78.0, 118.0, brush);
+            specAmp = mix(0.52, 0.66, brush);
+          } else if (uMatType > 2.5 && uMatType < 3.5) {
+            // PEONY AUTO console plate: recessed dice-well AO + emissive pink turn LED boost!
+            float cd = length((vUV - 0.5) * 2.0);
+            ao *= (1.0 - smoothstep(0.40, 0.56, cd) * smoothstep(0.68, 0.52, cd) * 0.18);
+            // Boost only the bright illuminated pink turn LED pixels into crisp HDR glow
+            float isLedPink = smoothstep(0.84, 0.95, baseSrgb.r) * smoothstep(0.58, 0.34, baseSrgb.g) * smoothstep(0.46, 0.62, baseSrgb.b);
+            emissive += vec3(1.35, 0.20, 0.58) * isLedPink * 0.85;
+          } else if (uMatType > 3.5) {
+            // Crystal-clear curved acrylic dice dome (sharp Fresnel rim + twin glints, clear center!)
+            float ndvD = max(dot(N, V), 0.0);
+            float fD = schlickF(ndvD, 0.04);
+            float sp1 = pow(max(dot(N, H), 0.0001), 190.0);
+            vec3 H2 = normalize(normalize(vec3(-0.55, 0.72, -0.42)) + V);
+            float sp2 = pow(max(dot(N, H2), 0.0001), 110.0);
+            vec3 colD = vec3(1.0, 0.96, 0.98) * (0.10 + 1.55 * sp1 + 0.72 * sp2) + vec3(1.0, 0.86, 0.93) * fD * 1.05;
+            float alphaD = clamp(0.02 + fD * 0.44 + sp1 * 0.55 + sp2 * 0.24, 0.0, 0.72);
+            gl_FragColor = vec4(toSRGB(acesFilm(colD)), alphaD);
+            return;
+          } else {
+            // Cabinet rails & lacquer pedestal: corner seam AO
+            float cx = smoothstep(8.9, 10.6, abs(vWorldPos.x));
+            float cz = smoothstep(8.9, 10.6, abs(vWorldPos.z));
+            ao *= (1.0 - cx * cz * 0.16);
+          }
+
+          vec3 baseCol = toLinear(baseSrgb);
+          float ndl = max(dot(N, Lkey), 0.0);
+          float ndv = max(dot(N, V), 0.0);
           float dFill = max(dot(N, Lfill), 0.0);
           float hemi = 0.5 + 0.5 * N.y;
-          // Dual-lobe lacquer sheen (broad soft sheen + crisp clearcoat glint)
-          float spec = pow(max(dot(N, H), 0.0), uSpecPow);
-          float clearcoat = pow(max(dot(N, H), 0.0), uSpecPow * 2.4) * 0.35;
-          float fres = pow(1.0 - max(dot(N, V), 0.0), 3.4);
-          vec4 tex = uUseTex > 0.5 ? texture2D(uTex, vUV) : vec4(1.0);
-          vec3 base = tex.rgb * uColor.rgb;
-          if (uUseTex > 0.5 && uSpecPow < 15.0) {
-            // Subtle sunlit radial pool on the velvet felt surface
-            float r = length(vUV - 0.5);
-            float pool = mix(1.07, 0.86, smoothstep(0.08, 0.68, r));
-            base *= pool;
-          }
-          vec3 amb = base * mix(vec3(0.72, 0.58, 0.68), vec3(1.0, 0.96, 0.98), hemi);
-          vec3 col = amb * 0.58
-            + base * vec3(1.0, 0.965, 0.93) * dKey * 0.44
-            + base * vec3(0.92, 0.86, 0.96) * dFill * 0.13
-            + vec3(1.0, 0.96, 0.97) * (spec + clearcoat) * uSpecAmp
-            + vec3(1.0, 0.88, 0.94) * fres * (uSpecAmp * 0.18);
-          gl_FragColor = vec4(col, tex.a * uColor.a);
+
+          float shadow = (uUseShadow > 0.5) ? sampleShadow(uShadowMap, vLightPos, ndl, uQuality) : 1.0;
+          float keyVis = mix(0.45, 1.0, shadow);
+
+          float spec = pow(max(dot(N, H), 0.0001), specPow);
+          float clearcoat = pow(max(dot(N, H), 0.0001), specPow * 2.3) * 0.34;
+          vec3 f0 = mix(vec3(0.042), baseCol, metallic);
+          vec3 F = schlickF3(ndv, f0);
+          float sheen = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.8) * velvetSheen;
+
+          vec3 diffAlb = baseCol * (1.0 - metallic * 0.72);
+          vec3 amb = mix(vec3(0.55, 0.38, 0.48), vec3(1.0, 0.94, 0.96), hemi);
+          vec3 col = diffAlb * amb * 0.45 * ao
+            + diffAlb * vec3(0.96, 0.89, 0.83) * ndl * 0.60 * keyVis
+            + diffAlb * vec3(0.84, 0.78, 0.94) * dFill * 0.16 * ao
+            + mix(vec3(0.98, 0.93, 0.91), baseCol, metallic) * (spec + clearcoat) * (specAmp * 0.86) * keyVis
+            + vec3(1.0, 0.85, 0.92) * (F * (specAmp * 0.36) + sheen * ao)
+            + emissive;
+
+          gl_FragColor = vec4(toSRGB(acesFilm(col)), alpha);
         }
       `;
       this.solidProg = this._makeProgram(solidVS, solidFS);
@@ -1343,15 +1799,109 @@
         aNorm: gl.getAttribLocation(this.solidProg, 'aNorm'),
         aUV: gl.getAttribLocation(this.solidProg, 'aUV'),
         uVP: gl.getUniformLocation(this.solidProg, 'uVP'),
+        uLightVP: gl.getUniformLocation(this.solidProg, 'uLightVP'),
         uModel: gl.getUniformLocation(this.solidProg, 'uModel'),
         uTex: gl.getUniformLocation(this.solidProg, 'uTex'),
+        uShadowMap: gl.getUniformLocation(this.solidProg, 'uShadowMap'),
         uUseTex: gl.getUniformLocation(this.solidProg, 'uUseTex'),
         uColor: gl.getUniformLocation(this.solidProg, 'uColor'),
         uEyePos: gl.getUniformLocation(this.solidProg, 'uEyePos'),
+        uLightDir: gl.getUniformLocation(this.solidProg, 'uLightDir'),
         uSpecPow: gl.getUniformLocation(this.solidProg, 'uSpecPow'),
         uSpecAmp: gl.getUniformLocation(this.solidProg, 'uSpecAmp'),
         uSoftShadow: gl.getUniformLocation(this.solidProg, 'uSoftShadow'),
+        uMatType: gl.getUniformLocation(this.solidProg, 'uMatType'),
+        uUseShadow: gl.getUniformLocation(this.solidProg, 'uUseShadow'),
+        uQuality: gl.getUniformLocation(this.solidProg, 'uQuality'),
+        uPitOpen: gl.getUniformLocation(this.solidProg, 'uPitOpen'),
       };
+
+      // Minimal shadow depth-pass shaders (instanced tiles + solid casters)
+      const shadowFS = GLSL_PREC + `void main() { gl_FragColor = vec4(1.0); }`;
+      const shadowTileVS = this.hasInstancing ? `
+        attribute vec3 aPos;
+        attribute vec4 aInstCol0;
+        attribute vec4 aInstCol1;
+        attribute vec4 aInstCol2;
+        attribute vec4 aInstCol3;
+        uniform mat4 uLightVP;
+        void main() {
+          mat4 model = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
+          gl_Position = uLightVP * (model * vec4(aPos, 1.0));
+        }
+      ` : `
+        attribute vec3 aPos;
+        uniform mat4 uLightVP;
+        uniform mat4 uModel;
+        void main() {
+          gl_Position = uLightVP * (uModel * vec4(aPos, 1.0));
+        }
+      `;
+      this.shadowTileProg = this._makeProgram(shadowTileVS, shadowFS);
+      this.shadowTileLocs = {
+        aPos: gl.getAttribLocation(this.shadowTileProg, 'aPos'),
+        aInstCol0: gl.getAttribLocation(this.shadowTileProg, 'aInstCol0'),
+        aInstCol1: gl.getAttribLocation(this.shadowTileProg, 'aInstCol1'),
+        aInstCol2: gl.getAttribLocation(this.shadowTileProg, 'aInstCol2'),
+        aInstCol3: gl.getAttribLocation(this.shadowTileProg, 'aInstCol3'),
+        uLightVP: gl.getUniformLocation(this.shadowTileProg, 'uLightVP'),
+        uModel: gl.getUniformLocation(this.shadowTileProg, 'uModel'),
+      };
+      const shadowSolidVS = `
+        attribute vec3 aPos;
+        uniform mat4 uLightVP;
+        uniform mat4 uModel;
+        void main() {
+          gl_Position = uLightVP * (uModel * vec4(aPos, 1.0));
+        }
+      `;
+      this.shadowSolidProg = this._makeProgram(shadowSolidVS, shadowFS);
+      this.shadowSolidLocs = {
+        aPos: gl.getAttribLocation(this.shadowSolidProg, 'aPos'),
+        uLightVP: gl.getUniformLocation(this.shadowSolidProg, 'uLightVP'),
+        uModel: gl.getUniformLocation(this.shadowSolidProg, 'uModel'),
+      };
+
+      // Instanced soft oval contact shadow shader for Fast mode (1 draw call instead of ~120!)
+      if (this.hasInstancing) {
+        const ovalVS = `
+          attribute vec3 aPos;
+          attribute vec2 aUV;
+          attribute vec4 aInstCol0;
+          attribute vec4 aInstCol1;
+          attribute vec4 aInstCol2;
+          attribute vec4 aInstCol3;
+          attribute float aInstAlpha;
+          uniform mat4 uVP;
+          varying vec2 vUV;
+          varying float vAlpha;
+          void main() {
+            mat4 model = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
+            vUV = aUV;
+            vAlpha = aInstAlpha;
+            gl_Position = uVP * (model * vec4(aPos, 1.0));
+          }
+        `;
+        const ovalFS = GLSL_PREC + `
+          varying vec2 vUV;
+          varying float vAlpha;
+          void main() {
+            float d = length((vUV - 0.5) * 2.0);
+            gl_FragColor = vec4(0.34, 0.09, 0.19, smoothstep(1.0, 0.18, d) * vAlpha);
+          }
+        `;
+        this.ovalInstProg = this._makeProgram(ovalVS, ovalFS);
+        this.ovalInstLocs = {
+          aPos: gl.getAttribLocation(this.ovalInstProg, 'aPos'),
+          aUV: gl.getAttribLocation(this.ovalInstProg, 'aUV'),
+          aInstCol0: gl.getAttribLocation(this.ovalInstProg, 'aInstCol0'),
+          aInstCol1: gl.getAttribLocation(this.ovalInstProg, 'aInstCol1'),
+          aInstCol2: gl.getAttribLocation(this.ovalInstProg, 'aInstCol2'),
+          aInstCol3: gl.getAttribLocation(this.ovalInstProg, 'aInstCol3'),
+          aInstAlpha: gl.getAttribLocation(this.ovalInstProg, 'aInstAlpha'),
+          uVP: gl.getUniformLocation(this.ovalInstProg, 'uVP'),
+        };
+      }
     }
 
     _buildRoundedTileMesh() {
@@ -1500,11 +2050,251 @@
       return { vbo, ibo, count: idx.length, stride: stride * 4 };
     }
 
+    _buildQuadXY(w, h) {
+      const hw = w * 0.5, hh = h * 0.5;
+      const verts = [
+        -hw, -hh, 0,  0, 0, 1,  0, 1,
+         hw, -hh, 0,  0, 0, 1,  1, 1,
+         hw,  hh, 0,  0, 0, 1,  1, 0,
+        -hw,  hh, 0,  0, 0, 1,  0, 0,
+      ];
+      return this._uploadMesh(verts, [0, 1, 2, 0, 2, 3], 8);
+    }
+
+    _buildDomeMesh(radius = 0.80, height = 0.56, slices = 16, stacks = 6) {
+      // Smooth low-poly curved acrylic dome cap over the 3D dice!
+      const verts = [], idx = [];
+      for (let st = 0; st <= stacks; st++) {
+        const phi = (st / stacks) * (Math.PI * 0.46);
+        const y = Math.cos(phi) * height;
+        const r = Math.sin(phi) * radius;
+        const ny = Math.cos(phi) / Math.max(height, 0.001);
+        const nr = Math.sin(phi) / Math.max(radius, 0.001);
+        const nl = Math.hypot(nr, ny) || 1;
+        for (let sl = 0; sl <= slices; sl++) {
+          const theta = (sl / slices) * Math.PI * 2;
+          const ct = Math.cos(theta), stt = Math.sin(theta);
+          verts.push(r * ct, y, r * stt, (nr * ct) / nl, ny / nl, (nr * stt) / nl, sl / slices, st / stacks);
+        }
+      }
+      const stride = slices + 1;
+      for (let st = 0; st < stacks; st++) {
+        for (let sl = 0; sl < slices; sl++) {
+          const a = st * stride + sl;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          idx.push(a, b, d, a, d, c);
+        }
+      }
+      return this._uploadMesh(verts, idx, 8);
+    }
+
     _initMeshes() {
       this.tileMesh = this._buildRoundedTileMesh();
       this.boxMesh = this._buildBox(1, 1, 1, false);
       this.diceMesh = this._buildBox(0.46, 0.46, 0.46, true);
       this.planeMesh = this._buildPlane(1, 1);
+      this.quadXYMesh = this._buildQuadXY(1, 1);
+      this.domeMesh = this._buildDomeMesh(0.84, 0.56, 16, 6);
+    }
+
+    _initInstanceBuffers() {
+      if (!this.hasInstancing) return;
+      const gl = this.gl;
+      this._instColBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._instColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this._instCols.byteLength, gl.DYNAMIC_DRAW);
+
+      this._instCellBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._instCellBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this._instCell.byteLength, gl.DYNAMIC_DRAW);
+
+      this._instFlagBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._instFlagBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this._instFlags.byteLength, gl.DYNAMIC_DRAW);
+
+      this._instAOBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._instAOBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this._instAO.byteLength, gl.DYNAMIC_DRAW);
+
+      this._shColBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._shColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this._shCols.byteLength, gl.DYNAMIC_DRAW);
+
+      this._shAlphaBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._shAlphaBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this._shAlpha.byteLength, gl.DYNAMIC_DRAW);
+    }
+
+    _bindSolidAttribs(mesh, locs) {
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+      gl.enableVertexAttribArray(locs.aPos);
+      gl.vertexAttribPointer(locs.aPos, 3, gl.FLOAT, false, mesh.stride, 0);
+      if (locs.aNorm >= 0) {
+        gl.enableVertexAttribArray(locs.aNorm);
+        gl.vertexAttribPointer(locs.aNorm, 3, gl.FLOAT, false, mesh.stride, 12);
+      }
+      if (locs.aUV >= 0) {
+        gl.enableVertexAttribArray(locs.aUV);
+        gl.vertexAttribPointer(locs.aUV, 2, gl.FLOAT, false, mesh.stride, 24);
+      }
+    }
+
+    _bindTileAttribs(locs, includeInstanced) {
+      const gl = this.gl;
+      const m = this.tileMesh;
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
+      gl.enableVertexAttribArray(locs.aPos);
+      gl.vertexAttribPointer(locs.aPos, 3, gl.FLOAT, false, m.stride, 0);
+      if (locs.aNorm >= 0) {
+        gl.enableVertexAttribArray(locs.aNorm);
+        gl.vertexAttribPointer(locs.aNorm, 3, gl.FLOAT, false, m.stride, 12);
+      }
+      if (locs.aUV >= 0) {
+        gl.enableVertexAttribArray(locs.aUV);
+        gl.vertexAttribPointer(locs.aUV, 2, gl.FLOAT, false, m.stride, 24);
+      }
+      if (locs.aPart >= 0) {
+        gl.enableVertexAttribArray(locs.aPart);
+        gl.vertexAttribPointer(locs.aPart, 1, gl.FLOAT, false, m.stride, 32);
+      }
+      if (includeInstanced && this.hasInstancing) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._instColBuf);
+        const cols = [locs.aInstCol0, locs.aInstCol1, locs.aInstCol2, locs.aInstCol3];
+        for (let c = 0; c < 4; c++) {
+          if (cols[c] >= 0) {
+            gl.enableVertexAttribArray(cols[c]);
+            gl.vertexAttribPointer(cols[c], 4, gl.FLOAT, false, 64, c * 16);
+            this._attribDivisor(cols[c], 1);
+          }
+        }
+        if (locs.aInstCell >= 0) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, this._instCellBuf);
+          gl.enableVertexAttribArray(locs.aInstCell);
+          gl.vertexAttribPointer(locs.aInstCell, 2, gl.FLOAT, false, 8, 0);
+          this._attribDivisor(locs.aInstCell, 1);
+        }
+        if (locs.aInstFlags >= 0) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, this._instFlagBuf);
+          gl.enableVertexAttribArray(locs.aInstFlags);
+          gl.vertexAttribPointer(locs.aInstFlags, 4, gl.FLOAT, false, 16, 0);
+          this._attribDivisor(locs.aInstFlags, 1);
+        }
+        if (locs.aInstAO >= 0) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, this._instAOBuf);
+          gl.enableVertexAttribArray(locs.aInstAO);
+          gl.vertexAttribPointer(locs.aInstAO, 2, gl.FLOAT, false, 8, 0);
+          this._attribDivisor(locs.aInstAO, 1);
+        }
+      }
+    }
+
+    _initVAOs() {
+      this._vaos = {};
+      if (!this.isWebGL2 && !this.vaoExt) return;
+      const makeSolidVAO = (key, mesh, locs) => {
+        const vao = this._createVAO();
+        this._bindVAO(vao);
+        this._bindSolidAttribs(mesh, locs);
+        this._vaos[key] = vao;
+      };
+      makeSolidVAO('box', this.boxMesh, this.solidLocs);
+      makeSolidVAO('dice', this.diceMesh, this.solidLocs);
+      makeSolidVAO('plane', this.planeMesh, this.solidLocs);
+      makeSolidVAO('quadXY', this.quadXYMesh, this.solidLocs);
+      makeSolidVAO('dome', this.domeMesh, this.solidLocs);
+      makeSolidVAO('sBox', this.boxMesh, this.shadowSolidLocs);
+      makeSolidVAO('sDice', this.diceMesh, this.shadowSolidLocs);
+
+      const tVao = this._createVAO();
+      this._bindVAO(tVao);
+      this._bindTileAttribs(this.tileLocs, this.hasInstancing);
+      this._vaos.tile = tVao;
+
+      const stVao = this._createVAO();
+      this._bindVAO(stVao);
+      this._bindTileAttribs(this.shadowTileLocs, this.hasInstancing);
+      this._vaos.sTile = stVao;
+
+      if (this.hasInstancing && this.ovalInstProg) {
+        const oVao = this._createVAO();
+        this._bindVAO(oVao);
+        const gl = this.gl;
+        const pm = this.planeMesh;
+        const oL = this.ovalInstLocs;
+        gl.bindBuffer(gl.ARRAY_BUFFER, pm.vbo);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pm.ibo);
+        gl.enableVertexAttribArray(oL.aPos);
+        gl.vertexAttribPointer(oL.aPos, 3, gl.FLOAT, false, pm.stride, 0);
+        gl.enableVertexAttribArray(oL.aUV);
+        gl.vertexAttribPointer(oL.aUV, 2, gl.FLOAT, false, pm.stride, 24);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._shColBuf);
+        const cols = [oL.aInstCol0, oL.aInstCol1, oL.aInstCol2, oL.aInstCol3];
+        for (let c = 0; c < 4; c++) {
+          gl.enableVertexAttribArray(cols[c]);
+          gl.vertexAttribPointer(cols[c], 4, gl.FLOAT, false, 64, c * 16);
+          this._attribDivisor(cols[c], 1);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._shAlphaBuf);
+        gl.enableVertexAttribArray(oL.aInstAlpha);
+        gl.vertexAttribPointer(oL.aInstAlpha, 1, gl.FLOAT, false, 4, 0);
+        this._attribDivisor(oL.aInstAlpha, 1);
+        this._vaos.ovalInst = oVao;
+      }
+
+      this._bindVAO(null);
+      this._activeSolidKey = '';
+    }
+
+    _initShadowMap() {
+      const gl = this.gl;
+      // 1x1 white dummy texture keeps sampler2D valid when shadows are disabled
+      this.dummyTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.dummyTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+      if (!this.isWebGL2 && !this.depthTexExt) {
+        this.shadowSupported = false;
+        return;
+      }
+      try {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        if (this.isWebGL2) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, this.shadowSize, this.shadowSize, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT, this.shadowSize, this.shadowSize, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
+        }
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+        if (this.isWebGL2 && gl.drawBuffers) gl.drawBuffers([gl.NONE]);
+        if (this.isWebGL2 && gl.readBuffer) gl.readBuffer(gl.NONE);
+        const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (status === gl.FRAMEBUFFER_COMPLETE) {
+          this.shadowFbo = fbo;
+          this.shadowTex = tex;
+          this.shadowSupported = true;
+        } else {
+          gl.deleteFramebuffer(fbo);
+          gl.deleteTexture(tex);
+        }
+      } catch (_) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        this.shadowSupported = false;
+      }
     }
 
     _makeTexture(canvas, clampEdge = true) {
@@ -1549,24 +2339,26 @@
     }
 
     resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cap = this.graphicsMode === 'high' ? 1.75 : 1.25;
+      const dpr = Math.min(window.devicePixelRatio || 1, cap);
       const w = Math.floor(window.innerWidth * dpr);
       const h = Math.floor(window.innerHeight * dpr);
       if (this.canvas.width !== w || this.canvas.height !== h) {
         this.canvas.width = w;
         this.canvas.height = h;
       }
+      this.height = window.innerHeight;
       this.gl.viewport(0, 0, w, h);
       this.aspect = w / Math.max(h, 1);
     }
 
-    getEyePos() {
+    getEyePos(out) {
       const cp = Math.cos(this.camPitch);
-      return [
-        this.camTarget[0] + Math.sin(this.camYaw) * cp * this.camDist,
-        this.camTarget[1] + Math.sin(this.camPitch) * this.camDist,
-        this.camTarget[2] + Math.cos(this.camYaw) * cp * this.camDist,
-      ];
+      const target = out || this._eye;
+      target[0] = this.camTarget[0] + Math.sin(this.camYaw) * cp * this.camDist;
+      target[1] = this.camTarget[1] + Math.sin(this.camPitch) * this.camDist;
+      target[2] = this.camTarget[2] + Math.cos(this.camYaw) * cp * this.camDist;
+      return target;
     }
 
     screenRay(clientX, clientY) {
@@ -1593,23 +2385,28 @@
       ];
     }
 
-    _drawSolid(mesh, pos, rx, ry, rz, sx, sy, sz, color, tex = null, specPow = 32, specAmp = 0.25, softShadow = false) {
+    _drawSolid(meshKey, px, py, pz, rx, ry, rz, sx, sy, sz, color, tex = null, specPow = 32, specAmp = 0.25, softShadow = 0, matType = 0) {
       const gl = this.gl;
       const L = this.solidLocs;
-      gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
-      gl.enableVertexAttribArray(L.aPos);
-      gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, mesh.stride, 0);
-      gl.enableVertexAttribArray(L.aNorm);
-      gl.vertexAttribPointer(L.aNorm, 3, gl.FLOAT, false, mesh.stride, 12);
-      gl.enableVertexAttribArray(L.aUV);
-      gl.vertexAttribPointer(L.aUV, 2, gl.FLOAT, false, mesh.stride, 24);
-      M4.fromTRS(this.modelMat, pos, rx, ry, rz, sx, sy, sz);
+      if (this._activeSolidKey !== meshKey) {
+        this._activeSolidKey = meshKey;
+        const vao = this._vaos[meshKey];
+        if (vao) {
+          this._bindVAO(vao);
+        } else {
+          const mesh = meshKey === 'box' ? this.boxMesh : meshKey === 'dice' ? this.diceMesh : meshKey === 'dome' ? this.domeMesh : meshKey === 'quadXY' ? this.quadXYMesh : this.planeMesh;
+          this._bindSolidAttribs(mesh, L);
+        }
+      }
+      const mesh = meshKey === 'box' ? this.boxMesh : meshKey === 'dice' ? this.diceMesh : meshKey === 'dome' ? this.domeMesh : meshKey === 'quadXY' ? this.quadXYMesh : this.planeMesh;
+      this._tmpPos[0] = px; this._tmpPos[1] = py; this._tmpPos[2] = pz;
+      M4.fromTRS(this.modelMat, this._tmpPos, rx, ry, rz, sx, sy, sz);
       gl.uniformMatrix4fv(L.uModel, false, this.modelMat);
       gl.uniform4f(L.uColor, color[0], color[1], color[2], color[3]);
       gl.uniform1f(L.uSpecPow, specPow);
       gl.uniform1f(L.uSpecAmp, specAmp);
-      gl.uniform1f(L.uSoftShadow, softShadow ? 1.0 : 0.0);
+      gl.uniform1f(L.uSoftShadow, softShadow);
+      gl.uniform1f(L.uMatType, matType);
       if (tex) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1619,6 +2416,23 @@
         gl.uniform1f(L.uUseTex, 0.0);
       }
       gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+      this.renderStats.drawCalls++;
+    }
+
+    _drawShadowSolid(meshKey, px, py, pz, rx, ry, rz, sx, sy, sz) {
+      const gl = this.gl;
+      const vaoKey = meshKey === 'dice' ? 'sDice' : 'sBox';
+      const mesh = meshKey === 'dice' ? this.diceMesh : this.boxMesh;
+      if (this._activeSolidKey !== vaoKey) {
+        this._activeSolidKey = vaoKey;
+        if (this._vaos[vaoKey]) this._bindVAO(this._vaos[vaoKey]);
+        else this._bindSolidAttribs(mesh, this.shadowSolidLocs);
+      }
+      this._tmpPos[0] = px; this._tmpPos[1] = py; this._tmpPos[2] = pz;
+      M4.fromTRS(this.modelMat, this._tmpPos, rx, ry, rz, sx, sy, sz);
+      gl.uniformMatrix4fv(this.shadowSolidLocs.uModel, false, this.modelMat);
+      gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+      this.renderStats.drawCalls++;
     }
 
     getFov() {
@@ -1648,7 +2462,7 @@
     }
 
     _syncActionBarBottom() {
-      const bar = document.getElementById('action-bar');
+      const bar = this._actionBarEl || (this._actionBarEl = document.getElementById('action-bar'));
       if (!bar || !bar.classList.contains('show')) return;
       const vh = this.height || window.innerHeight || 800;
       // Project top-front center of standing hand [0, 1.32, 8.70] into screen coords
@@ -1668,6 +2482,11 @@
 
     render(state, timeSec, dt = 0.016) {
       const gl = this.gl;
+      const isHigh = this.graphicsMode === 'high';
+      const useShadow = this.useShadows();
+      this.renderStats.drawCalls = 0;
+      this.renderStats.shadows = useShadow;
+      this.renderStats.mode = this.graphicsMode;
 
       // Enforce hand-safe zoom bounds dynamically on resize / narrow panes
       this.targetDist = this.clampZoomDist(this.targetDist);
@@ -1685,225 +2504,375 @@
         this.camTarget[i] = lerp(this.camTarget[i], this.targetCenter[i], camEase);
       }
 
-      const eye = this.getEyePos();
+      const eye = this.getEyePos(this._eye);
       // Subtle table rumble while automatic machine shuffles!
       const rumble = state.shuffleRumble;
       const rx = rumble ? (Math.random() - 0.5) * 0.08 * rumble : 0;
       const rz = rumble ? (Math.random() - 0.5) * 0.08 * rumble : 0;
+      const bumpY = state.tableBump || 0;
+      this._lookTarget[0] = this.camTarget[0] + rx;
+      this._lookTarget[1] = this.camTarget[1] + bumpY;
+      this._lookTarget[2] = this.camTarget[2] + rz;
+      eye[1] += bumpY * 0.85;
 
       const aspect = this.aspect || 1;
-      // Gently widen FOV on narrow portrait screens so all 17 tiles can fit cleanly!
       const fov = this.getFov();
       M4.perspective(this.projMat, fov, aspect, 0.5, 120);
-      M4.lookAt(this.viewMat, eye, [this.camTarget[0] + rx, this.camTarget[1], this.camTarget[2] + rz], [0, 1, 0]);
+      M4.lookAt(this.viewMat, eye, this._lookTarget, this._up);
       M4.multiply(this.vpMat, this.projMat, this.viewMat);
       M4.invert(this.invVpMat, this.vpMat);
 
-      // Keep action bar floating cleanly above the player's standing hand on every screen size & zoom!
       this._syncActionBarBottom();
+
+      // Pack visible tiles once into pre-allocated staging arrays (zero allocations!)
+      const tiles = state.tiles;
+      let instCount = 0;
+      let jinCount = 0;
+      const invCols = 1 / ATLAS_COLS;
+      const invRows = 1 / ATLAS_ROWS;
+      const instCols = this._instCols;
+      const instCell = this._instCell;
+      const instFlags = this._instFlags;
+      const instAO = this._instAO;
+      const lidOpen = state.lidOpen;
+      const lidY = 0.05 - lidOpen * 1.45;
+      const lidTilt = lidOpen * 0.12;
+
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (!t.visible) continue;
+        if (t.pos[1] < -1.1 && lidOpen < 0.1) continue;
+        this._visibleTiles[instCount] = t;
+
+        if (this.hasInstancing) {
+          M4.fromTRS(this.modelMat, t.pos, t.rot[0], t.rot[1], t.rot[2], t.scale, t.scale, t.scale);
+          instCols.set(this.modelMat, instCount * 16);
+          const drawCode = t.concealed ? 42 : t.code;
+          instCell[instCount * 2] = (drawCode % ATLAS_COLS) * invCols;
+          instCell[instCount * 2 + 1] = Math.floor(drawCode / ATLAS_COLS) * invRows;
+          const isJin = (!t.concealed && t.showJinGlow) ? 1.0 : 0.0;
+          instFlags[instCount * 4] = isJin;
+          instFlags[instCount * 4 + 1] = t.isSelected ? 1.0 : t.isHovered ? 0.65 : t.isLastDiscard ? 0.55 : 0.0;
+          instFlags[instCount * 4 + 2] = t.isHinted ? 1.0 : 0.0;
+          instFlags[instCount * 4 + 3] = t.dimAmt || 0.0;
+          instAO[instCount * 2] = t._aoL || 0.0;
+          instAO[instCount * 2 + 1] = t._aoR || 0.0;
+        }
+        if (isHigh && !t.concealed && t.showJinGlow && jinCount < 16) {
+          this._jinTiles[jinCount++] = t;
+        }
+        instCount++;
+      }
+      this.renderStats.tileCount = instCount;
+
+      if (this.hasInstancing && instCount > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._instColBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, instCols.subarray(0, instCount * 16));
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._instCellBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, instCell.subarray(0, instCount * 2));
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._instFlagBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, instFlags.subarray(0, instCount * 4));
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._instAOBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, instAO.subarray(0, instCount * 2));
+      }
+
+      // ----- PASS 0: 1024×1024 DIRECTIONAL SHADOW MAP (High mode only!) -----
+      if (useShadow) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
+        gl.viewport(0, 0, this.shadowSize, this.shadowSize);
+        gl.colorMask(false, false, false, false);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(1.8, 3.0);
+
+        if (instCount > 0) {
+          gl.useProgram(this.shadowTileProg);
+          gl.uniformMatrix4fv(this.shadowTileLocs.uLightVP, false, this._lightVP);
+          if (this.hasInstancing) {
+            if (this._vaos.sTile) this._bindVAO(this._vaos.sTile);
+            else this._bindTileAttribs(this.shadowTileLocs, true);
+            this._drawInstanced(this.tileMesh.count, instCount);
+            this.renderStats.drawCalls++;
+          } else {
+            this._bindTileAttribs(this.shadowTileLocs, false);
+            for (let i = 0; i < instCount; i++) {
+              const t = this._visibleTiles[i];
+              M4.fromTRS(this.modelMat, t.pos, t.rot[0], t.rot[1], t.rot[2], t.scale, t.scale, t.scale);
+              gl.uniformMatrix4fv(this.shadowTileLocs.uModel, false, this.modelMat);
+              gl.drawElements(gl.TRIANGLES, this.tileMesh.count, gl.UNSIGNED_SHORT, 0);
+              this.renderStats.drawCalls++;
+            }
+          }
+        }
+
+        // Dice & 4 cabinet rails cast crisp shadows across the felt
+        gl.useProgram(this.shadowSolidProg);
+        gl.uniformMatrix4fv(this.shadowSolidLocs.uLightVP, false, this._lightVP);
+        this._activeSolidKey = '';
+        for (let d = 0; d < 2; d++) {
+          const dc = state.dice[d];
+          this._drawShadowSolid('dice', dc.x, lidY + 0.325 + dc.y, dc.z, dc.rx, dc.ry, dc.rz, 1, 1, 1);
+        }
+        this._drawShadowSolid('box', 0, 0.20,  10.52, 0, 0, 0, 22.8, 0.58, 1.65);
+        this._drawShadowSolid('box', 0, 0.20, -10.52, 0, 0, 0, 22.8, 0.58, 1.65);
+        this._drawShadowSolid('box',  10.52, 0.20, 0, 0, 0, 0, 1.65, 0.58, 19.4);
+        this._drawShadowSolid('box', -10.52, 0.20, 0, 0, 0, 0, 1.65, 0.58, 19.4);
+
+        this._bindVAO(null);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.colorMask(true, true, true, true);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      }
 
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-      // ----- PASS 1: TABLE CABINET, FELT, ELEVATOR PIT, DICE & SHADOWS -----
+      // ----- PASS 1: TABLE CABINET, VELVET FELT, ELEVATOR PIT & DICE -----
       gl.useProgram(this.solidProg);
-      gl.uniformMatrix4fv(this.solidLocs.uVP, false, this.vpMat);
-      gl.uniform3f(this.solidLocs.uEyePos, eye[0], eye[1], eye[2]);
+      const sL = this.solidLocs;
+      gl.uniformMatrix4fv(sL.uVP, false, this.vpMat);
+      gl.uniformMatrix4fv(sL.uLightVP, false, this._lightVP);
+      gl.uniform3f(sL.uEyePos, eye[0], eye[1], eye[2]);
+      gl.uniform3f(sL.uLightDir, this._lightDir[0], this._lightDir[1], this._lightDir[2]);
+      gl.uniform1f(sL.uUseShadow, useShadow ? 1.0 : 0.0);
+      gl.uniform1f(sL.uQuality, isHigh ? 1.0 : 0.0);
+      gl.uniform1f(sL.uPitOpen, lidOpen);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, useShadow ? this.shadowTex : this.dummyTex);
+      gl.uniform1i(sL.uShadowMap, 1);
+      this._activeSolidKey = '';
 
       // Ground soft shadow under table cabinet
       gl.depthMask(false);
-      this._drawSolid(this.planeMesh, [0, -2.55, 0.3], 0, 0, 0, 31, 1, 31, [0.42, 0.12, 0.24, 0.28], null, 1, 0, true);
+      this._drawSolid('plane', 0, -2.55, 0.3, 0, 0, 0, 31, 1, 31, R_CAB_SHADOW, null, 1, 0, 1.0, 0);
       gl.depthMask(true);
 
-      // Outer blush lacquer cabinet pedestal / skirt
-      this._drawSolid(this.boxMesh, [0, -1.25, 0], 0, 0, 0, 22.8, 2.35, 22.8, [0.95, 0.62, 0.74, 1.0], null, 48, 0.35);
-      // Lower rose-gold trim base skirt
-      this._drawSolid(this.boxMesh, [0, -2.35, 0], 0, 0, 0, 23.3, 0.24, 23.3, [0.89, 0.70, 0.60, 1.0], null, 60, 0.50);
+      // Outer blush lacquer cabinet pedestal / skirt + lower rose-gold trim base
+      this._drawSolid('box', 0, -1.25, 0, 0, 0, 0, 22.8, 2.35, 22.8, R_CABINET_COL, null, 48, 0.30, 0, 0);
+      this._drawSolid('box', 0, -2.35, 0, 0, 0, 0, 23.3, 0.24, 23.3, R_BASE_TRIM, null, 80, 0.55, 0, 2);
 
-      // 4 Raised glossy strawberry-pink cabinet rails framing the velvet felt!
-      const railCol = [0.97, 0.66, 0.77, 1.0];
-      const railH = 0.58, railW = 1.65, railL = 22.8;
-      this._drawSolid(this.boxMesh, [0, 0.20,  10.52], 0, 0, 0, railL, railH, railW, railCol, null, 72, 0.45);
-      this._drawSolid(this.boxMesh, [0, 0.20, -10.52], 0, 0, 0, railL, railH, railW, railCol, null, 72, 0.45);
-      this._drawSolid(this.boxMesh, [ 10.52, 0.20, 0], 0, 0, 0, railW, railH, 19.4, railCol, null, 72, 0.45);
-      this._drawSolid(this.boxMesh, [-10.52, 0.20, 0], 0, 0, 0, railW, railH, 19.4, railCol, null, 72, 0.45);
+      // 4 Raised glossy strawberry-pink cabinet rails framing the velvet felt
+      this._drawSolid('box', 0, 0.20,  10.52, 0, 0, 0, 22.8, 0.58, 1.65, R_RAIL_COL, null, 72, 0.42, 0, 0);
+      this._drawSolid('box', 0, 0.20, -10.52, 0, 0, 0, 22.8, 0.58, 1.65, R_RAIL_COL, null, 72, 0.42, 0, 0);
+      this._drawSolid('box',  10.52, 0.20, 0, 0, 0, 0, 1.65, 0.58, 19.4, R_RAIL_COL, null, 72, 0.42, 0, 0);
+      this._drawSolid('box', -10.52, 0.20, 0, 0, 0, 0, 1.65, 0.58, 19.4, R_RAIL_COL, null, 72, 0.42, 0, 0);
 
-      // Champagne rose-gold inner bevel trim around the felt!
-      const goldTrim = [0.91, 0.72, 0.62, 1.0];
-      this._drawSolid(this.boxMesh, [0, 0.42,  9.70], 0, 0, 0, 19.65, 0.17, 0.18, goldTrim, null, 90, 0.65);
-      this._drawSolid(this.boxMesh, [0, 0.42, -9.70], 0, 0, 0, 19.65, 0.17, 0.18, goldTrim, null, 90, 0.65);
-      this._drawSolid(this.boxMesh, [ 9.70, 0.42, 0], 0, 0, 0, 0.18, 0.17, 19.4, goldTrim, null, 90, 0.65);
-      this._drawSolid(this.boxMesh, [-9.70, 0.42, 0], 0, 0, 0, 0.18, 0.17, 19.4, goldTrim, null, 90, 0.65);
+      // Champagne rose-gold metallic inner bevel trim around the felt
+      this._drawSolid('box', 0, 0.42,  9.70, 0, 0, 0, 19.65, 0.17, 0.18, R_GOLD_TRIM, null, 110, 0.65, 0, 2);
+      this._drawSolid('box', 0, 0.42, -9.70, 0, 0, 0, 19.65, 0.17, 0.18, R_GOLD_TRIM, null, 110, 0.65, 0, 2);
+      this._drawSolid('box',  9.70, 0.42, 0, 0, 0, 0, 0.18, 0.17, 19.4, R_GOLD_TRIM, null, 110, 0.65, 0, 2);
+      this._drawSolid('box', -9.70, 0.42, 0, 0, 0, 0, 0.18, 0.17, 19.4, R_GOLD_TRIM, null, 110, 0.65, 0, 2);
 
-      // 4 cute corner pearl-gold accent coasters / drink pads
-      const coasters = [[10.5, 10.5], [-10.5, 10.5], [10.5, -10.5], [-10.5, -10.5]];
-      for (const [cx, cz] of coasters) {
-        this._drawSolid(this.boxMesh, [cx, 0.50, cz], 0, 0, 0, 1.28, 0.06, 1.28, [0.95, 0.82, 0.76, 1.0], null, 80, 0.55);
-        this._drawSolid(this.boxMesh, [cx, 0.54, cz], 0, 0, 0, 0.96, 0.04, 0.96, [0.85, 0.48, 0.62, 1.0], null, 40, 0.25);
+      // 4 corner pearl-gold accent coasters / drink pads
+      for (let i = 0; i < 4; i++) {
+        const cx = R_COASTERS[i][0], cz = R_COASTERS[i][1];
+        this._drawSolid('box', cx, 0.50, cz, 0, 0, 0, 1.28, 0.06, 1.28, R_COASTER_OUTER, null, 90, 0.58, 0, 2);
+        this._drawSolid('box', cx, 0.54, cz, 0, 0, 0, 0.96, 0.04, 0.96, R_COASTER_INNER, null, 40, 0.22, 0, 0);
       }
 
-      // Main pink velvet felt surface (4 strips framing the recessed center elevator pit!)
-      // Draw felt top plane slightly lower when pit opens so dark pit appears naturally inside
-      this._drawSolid(this.planeMesh, [0, -0.01, 0], 0, 0, 0, 19.35, 1, 19.35, [1, 1, 1, 1], this.feltTex, 10, 0.05);
+      // Main pink velvet felt surface (receives directional shadow map + twill micro-bump + pit/rail AO!)
+      this._drawSolid('plane', 0, -0.01, 0, 0, 0, 0, 19.35, 1, 19.35, R_WHITE, this.feltTex, 8, 0.04, 0, 1);
 
       // Dark interior pit mouth (visible when lid drops/opens!)
-      if (state.lidOpen > 0.01) {
-        this._drawSolid(this.boxMesh, [0, -0.02, 0], 0, 0, 0, 3.65, 0.08, 3.65, [0.22, 0.08, 0.14, 1.0], null, 8, 0.02);
+      if (lidOpen > 0.01) {
+        this._drawSolid('box', 0, -0.02, 0, 0, 0, 0, 3.65, 0.08, 3.65, R_PIT_COL, null, 8, 0.02, 0, 0);
       }
 
-      // 4 Subtle moving wall elevator door strips (recess when walls rise!)
+      // 4 moving wall elevator door strips
       const slotDip = -0.14 * state.wallSlotOpen;
-      const slotCol = [0.82, 0.47, 0.60, 1.0];
       if (state.wallSlotOpen > 0.02) {
-        this._drawSolid(this.boxMesh, [0, slotDip * 0.25 + 0.002,  6.05], 0, 0, 0, 12.1, 0.04, 0.82, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
-        this._drawSolid(this.boxMesh, [0, slotDip * 0.25 + 0.002, -6.05], 0, 0, 0, 12.1, 0.04, 0.82, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
-        this._drawSolid(this.boxMesh, [ 6.05, slotDip * 0.25 + 0.002, 0], 0, 0, 0, 0.82, 0.04, 12.1, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
-        this._drawSolid(this.boxMesh, [-6.05, slotDip * 0.25 + 0.002, 0], 0, 0, 0, 0.82, 0.04, 12.1, [0.36, 0.14, 0.23, 1.0], null, 12, 0.05);
+        const sy = slotDip * 0.25 + 0.002;
+        this._drawSolid('box', 0, sy,  6.05, 0, 0, 0, 12.1, 0.04, 0.82, R_SLOT_OPEN_COL, null, 12, 0.04, 0, 0);
+        this._drawSolid('box', 0, sy, -6.05, 0, 0, 0, 12.1, 0.04, 0.82, R_SLOT_OPEN_COL, null, 12, 0.04, 0, 0);
+        this._drawSolid('box',  6.05, sy, 0, 0, 0, 0, 0.82, 0.04, 12.1, R_SLOT_OPEN_COL, null, 12, 0.04, 0, 0);
+        this._drawSolid('box', -6.05, sy, 0, 0, 0, 0, 0.82, 0.04, 12.1, R_SLOT_OPEN_COL, null, 12, 0.04, 0, 0);
       } else {
-        // Subtle closed seam accents
-        this._drawSolid(this.boxMesh, [0, -0.005,  6.05], 0, 0, 0, 11.9, 0.01, 0.72, slotCol, null, 8, 0.05);
-        this._drawSolid(this.boxMesh, [0, -0.005, -6.05], 0, 0, 0, 11.9, 0.01, 0.72, slotCol, null, 8, 0.05);
-        this._drawSolid(this.boxMesh, [ 6.05, -0.005, 0], 0, 0, 0, 0.72, 0.01, 11.9, slotCol, null, 8, 0.05);
-        this._drawSolid(this.boxMesh, [-6.05, -0.005, 0], 0, 0, 0, 0.72, 0.01, 11.9, slotCol, null, 8, 0.05);
+        this._drawSolid('box', 0, -0.005,  6.05, 0, 0, 0, 11.9, 0.01, 0.72, R_SLOT_SHUT_COL, null, 8, 0.04, 0, 0);
+        this._drawSolid('box', 0, -0.005, -6.05, 0, 0, 0, 11.9, 0.01, 0.72, R_SLOT_SHUT_COL, null, 8, 0.04, 0, 0);
+        this._drawSolid('box',  6.05, -0.005, 0, 0, 0, 0, 0.72, 0.01, 11.9, R_SLOT_SHUT_COL, null, 8, 0.04, 0, 0);
+        this._drawSolid('box', -6.05, -0.005, 0, 0, 0, 0, 0.72, 0.01, 11.9, R_SLOT_SHUT_COL, null, 8, 0.04, 0, 0);
       }
 
-      // Elevating Center Console Plate (drops inside when pit opens!)
-      const lidY = 0.05 - state.lidOpen * 1.45;
-      const lidTilt = state.lidOpen * 0.12;
-      this._drawSolid(this.boxMesh, [0, lidY, 0], lidTilt, 0, 0, 3.45, 0.18, 3.45, [0.95, 0.78, 0.85, 1.0], null, 55, 0.35);
-      this._drawSolid(this.planeMesh, [0, lidY + 0.095, 0], lidTilt, 0, 0, 3.42, 1, 3.42, [1, 1, 1, 1], this.consoleTex, 75, 0.35);
+      // Elevating Center Console Plate
+      this._drawSolid('box', 0, lidY, 0, lidTilt, 0, 0, 3.45, 0.18, 3.45, R_CONSOLE_BODY, null, 58, 0.34, 0, 0);
+      this._drawSolid('plane', 0, lidY + 0.095, 0, lidTilt, 0, 0, 3.42, 1, 3.42, R_WHITE, this.consoleTex, 75, 0.34, 0, 3);
 
-      // 2 Real 3D Tumbling Dice sitting inside the console acrylic dome!
+      // 2 Real 3D Tumbling Dice inside the console acrylic dome
       for (let d = 0; d < 2; d++) {
         const dc = state.dice[d];
-        this._drawSolid(
-          this.diceMesh,
-          [dc.x, lidY + 0.325 + dc.y, dc.z],
-          dc.rx, dc.ry, dc.rz,
-          1, 1, 1,
-          [1, 1, 1, 1],
-          this.diceTex,
-          90, 0.45
-        );
+        this._drawSolid('dice', dc.x, lidY + 0.325 + dc.y, dc.z, dc.rx, dc.ry, dc.rz, 1, 1, 1, R_WHITE, this.diceTex, 96, 0.44, 0, 0);
       }
 
-      // Glowing rose-gold drop-zone glow when player is dragging a tile above the discard zone!
+      // Drop-zone glow while dragging a tile to discard
       if (state.dragDiscardHighlight > 0.01) {
         const pulse = 0.65 + 0.35 * Math.sin(timeSec * 8.0);
+        const src = state.dragDiscardBlocked ? R_DROP_BLOCK : R_DROP_OK;
+        this._colorTmp[0] = src[0]; this._colorTmp[1] = src[1]; this._colorTmp[2] = src[2];
+        this._colorTmp[3] = src[3] * state.dragDiscardHighlight * pulse;
         gl.depthMask(false);
-        this._drawSolid(
-          this.planeMesh,
-          [0, 0.025, 2.8],
-          0, 0, 0,
-          7.4, 1, 4.4,
-          state.dragDiscardBlocked
-            ? [0.98, 0.76, 0.22, 0.32 * state.dragDiscardHighlight * pulse]
-            : [1.0, 0.88, 0.94, 0.36 * state.dragDiscardHighlight * pulse],
-          null, 1, 0, true
-        );
+        this._drawSolid('plane', 0, 0.025, 2.8, 0, 0, 0, 7.4, 1, 4.4, this._colorTmp, null, 1, 0, 1.0, 0);
         gl.depthMask(true);
       }
 
-      // Pulsing pink-gold spotlight halo under the newest discarded tile so it's impossible to miss!
+      // Pulsing pink spotlight halo under the newest discarded tile
       if (state.lastDiscardTile && state.lastDiscardTile.visible && state.lastDiscardTile.zone === 'discard') {
         const ld = state.lastDiscardTile;
         const p = 0.65 + 0.35 * Math.sin(timeSec * 5.8);
         const hs = 1.0 + 0.10 * Math.sin(timeSec * 5.8);
+        this._colorTmp[0] = R_DISCARD_HALO[0]; this._colorTmp[1] = R_DISCARD_HALO[1]; this._colorTmp[2] = R_DISCARD_HALO[2];
+        this._colorTmp[3] = R_DISCARD_HALO[3] * p;
         gl.depthMask(false);
-        this._drawSolid(
-          this.planeMesh,
-          [ld.pos[0], 0.022, ld.pos[2]],
-          0, ld.rot[1], 0,
-          1.22 * hs, 1, 1.48 * hs,
-          [1.0, 0.42, 0.68, 0.46 * p],
-          null, 1, 0, true
-        );
+        this._drawSolid('plane', ld.pos[0], 0.022, ld.pos[2], 0, ld.rot[1], 0, 1.22 * hs, 1, 1.48 * hs, this._colorTmp, null, 1, 0, 2.0, 0);
         gl.depthMask(true);
       }
 
-      // Batched soft contact shadows: bind planeMesh & shadow uniforms ONCE (much faster on mobile!)
-      gl.depthMask(false);
-      const sL = this.solidLocs;
-      const pm = this.planeMesh;
-      gl.bindBuffer(gl.ARRAY_BUFFER, pm.vbo);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pm.ibo);
-      gl.enableVertexAttribArray(sL.aPos);
-      gl.vertexAttribPointer(sL.aPos, 3, gl.FLOAT, false, pm.stride, 0);
-      gl.enableVertexAttribArray(sL.aNorm);
-      gl.vertexAttribPointer(sL.aNorm, 3, gl.FLOAT, false, pm.stride, 12);
-      gl.enableVertexAttribArray(sL.aUV);
-      gl.vertexAttribPointer(sL.aUV, 2, gl.FLOAT, false, pm.stride, 24);
-      gl.uniform1f(sL.uUseTex, 0.0);
-      gl.uniform1f(sL.uSoftShadow, 1.0);
-      const shPos = [0, 0.012, 0];
-      for (let i = 0; i < state.tiles.length; i++) {
-        const t = state.tiles[i];
-        if (!t.visible || t.pos[1] < -0.55) continue;
-        // Skip duplicate ground shadow for top-tier wall tiles sitting directly on bottom-tier tiles
-        if (t.zone === 'wall' && t.pos[1] > 0.45) continue;
-        const h = Math.max(0, t.pos[1]);
-        const s = t.scale * (1.0 + h * 0.14);
-        const alpha = clamp(0.30 - h * 0.042, 0.07, 0.30);
-        shPos[0] = t.pos[0] + h * 0.09;
-        shPos[2] = t.pos[2] + h * 0.11;
-        M4.fromTRS(this.modelMat, shPos, 0, t.rot[1], 0, 1.24 * s, 1, 1.40 * s);
-        gl.uniformMatrix4fv(sL.uModel, false, this.modelMat);
-        gl.uniform4f(sL.uColor, 0.34, 0.09, 0.19, alpha);
-        gl.drawElements(gl.TRIANGLES, pm.count, gl.UNSIGNED_SHORT, 0);
-      }
-      gl.depthMask(true);
-
-      // ----- PASS 2: ALL 144 3D MAHJONG TILES -----
-      gl.useProgram(this.tileProg);
-      const L = this.tileLocs;
-      gl.uniformMatrix4fv(L.uVP, false, this.vpMat);
-      gl.uniform3f(L.uEyePos, eye[0], eye[1], eye[2]);
-      gl.uniform1f(L.uTime, timeSec);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
-      gl.uniform1i(L.uTex, 0);
-      gl.uniform2f(L.uCellSize, 1 / ATLAS_COLS, 1 / ATLAS_ROWS);
-      gl.uniform2f(L.uBackOffset, (42 % ATLAS_COLS) / ATLAS_COLS, Math.floor(42 / ATLAS_COLS) / ATLAS_ROWS);
-
-      const m = this.tileMesh;
-      gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
-      gl.enableVertexAttribArray(L.aPos);
-      gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, m.stride, 0);
-      gl.enableVertexAttribArray(L.aNorm);
-      gl.vertexAttribPointer(L.aNorm, 3, gl.FLOAT, false, m.stride, 12);
-      gl.enableVertexAttribArray(L.aUV);
-      gl.vertexAttribPointer(L.aUV, 2, gl.FLOAT, false, m.stride, 24);
-      gl.enableVertexAttribArray(L.aPart);
-      gl.vertexAttribPointer(L.aPart, 1, gl.FLOAT, false, m.stride, 32);
-
-      for (let i = 0; i < state.tiles.length; i++) {
-        const t = state.tiles[i];
-        if (!t.visible) continue;
-        // Clip tiles cleanly when deep inside the dark pit
-        if (t.pos[1] < -1.1 && state.lidOpen < 0.1) continue;
-
-        // NO PEEKING: render blush back texture on front face too whenever concealed!
-        const drawCode = t.concealed ? 42 : t.code;
-        const col = drawCode % ATLAS_COLS;
-        const row = Math.floor(drawCode / ATLAS_COLS);
-        gl.uniform2f(L.uCellOffset, col / ATLAS_COLS, row / ATLAS_ROWS);
-        M4.fromTRS(this.modelMat, t.pos, t.rot[0], t.rot[1], t.rot[2], t.scale, t.scale, t.scale);
-        gl.uniformMatrix4fv(L.uModel, false, this.modelMat);
-        gl.uniform1f(L.uIsJin, (!t.concealed && t.showJinGlow) ? 1.0 : 0.0);
-        gl.uniform1f(L.uGlow, t.isSelected ? 1.0 : t.isHovered ? 0.65 : t.isLastDiscard ? 0.55 : 0.0);
-        gl.uniform1f(L.uHint, t.isHinted ? 1.0 : 0.0);
-        gl.uniform1f(L.uDim, t.dimAmt || 0.0);
-        gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
+      // Fallback oval contact shadows ONLY when Fast mode or shadow maps are unsupported (1 instanced draw!)
+      if (!useShadow) {
+        gl.depthMask(false);
+        if (this.hasInstancing && this.ovalInstProg && this._vaos.ovalInst) {
+          let shCount = 0;
+          for (let i = 0; i < instCount; i++) {
+            const t = this._visibleTiles[i];
+            if (t.pos[1] < -0.55 || (t.zone === 'wall' && t.pos[1] > 0.45)) continue;
+            const h = Math.max(0, t.pos[1]);
+            const s = t.scale * (1.0 + h * 0.14);
+            this._shPos[0] = t.pos[0] + h * 0.09;
+            this._shPos[2] = t.pos[2] + h * 0.11;
+            M4.fromTRS(this.modelMat, this._shPos, 0, t.rot[1], 0, 1.24 * s, 1, 1.40 * s);
+            this._shCols.set(this.modelMat, shCount * 16);
+            this._shAlpha[shCount] = clamp(0.30 - h * 0.042, 0.07, 0.30);
+            shCount++;
+          }
+          if (shCount > 0) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, this._shColBuf);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, this._shCols.subarray(0, shCount * 16));
+            gl.bindBuffer(gl.ARRAY_BUFFER, this._shAlphaBuf);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, this._shAlpha.subarray(0, shCount));
+            gl.useProgram(this.ovalInstProg);
+            gl.uniformMatrix4fv(this.ovalInstLocs.uVP, false, this.vpMat);
+            this._bindVAO(this._vaos.ovalInst);
+            this._drawInstanced(this.planeMesh.count, shCount);
+            this.renderStats.drawCalls++;
+            this._bindVAO(null);
+          }
+        } else {
+          if (this._activeSolidKey !== 'plane') {
+            this._activeSolidKey = 'plane';
+            if (this._vaos.plane) this._bindVAO(this._vaos.plane);
+            else this._bindSolidAttribs(this.planeMesh, sL);
+          }
+          gl.uniform1f(sL.uUseTex, 0.0);
+          gl.uniform1f(sL.uSoftShadow, 1.0);
+          gl.uniform1f(sL.uMatType, 0.0);
+          const pmCount = this.planeMesh.count;
+          for (let i = 0; i < instCount; i++) {
+            const t = this._visibleTiles[i];
+            if (t.pos[1] < -0.55 || (t.zone === 'wall' && t.pos[1] > 0.45)) continue;
+            const h = Math.max(0, t.pos[1]);
+            const s = t.scale * (1.0 + h * 0.14);
+            const alpha = clamp(0.30 - h * 0.042, 0.07, 0.30);
+            this._shPos[0] = t.pos[0] + h * 0.09;
+            this._shPos[2] = t.pos[2] + h * 0.11;
+            M4.fromTRS(this.modelMat, this._shPos, 0, t.rot[1], 0, 1.24 * s, 1, 1.40 * s);
+            gl.uniformMatrix4fv(sL.uModel, false, this.modelMat);
+            gl.uniform4f(sL.uColor, 0.34, 0.09, 0.19, alpha);
+            gl.drawElements(gl.TRIANGLES, pmCount, gl.UNSIGNED_SHORT, 0);
+            this.renderStats.drawCalls++;
+          }
+        }
+        gl.depthMask(true);
       }
 
-      // Glossy translucent acrylic dome ring over dice (drawn last with blend!)
+      // ----- PASS 2: ALL 144 3D MAHJONG TILES (1 instanced draw call on WebGL2 / ANGLE!) -----
+      if (instCount > 0) {
+        gl.useProgram(this.tileProg);
+        const L = this.tileLocs;
+        gl.uniformMatrix4fv(L.uVP, false, this.vpMat);
+        gl.uniformMatrix4fv(L.uLightVP, false, this._lightVP);
+        gl.uniform3f(L.uEyePos, eye[0], eye[1], eye[2]);
+        gl.uniform3f(L.uLightDir, this._lightDir[0], this._lightDir[1], this._lightDir[2]);
+        gl.uniform1f(L.uTime, timeSec);
+        gl.uniform1f(L.uUseShadow, useShadow ? 1.0 : 0.0);
+        gl.uniform1f(L.uQuality, isHigh ? 1.0 : 0.0);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
+        gl.uniform1i(L.uTex, 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, useShadow ? this.shadowTex : this.dummyTex);
+        gl.uniform1i(L.uShadowMap, 1);
+        gl.uniform2f(L.uCellSize, invCols, invRows);
+        gl.uniform2f(L.uBackOffset, (42 % ATLAS_COLS) * invCols, Math.floor(42 / ATLAS_COLS) * invRows);
+
+        if (this._vaos.tile) this._bindVAO(this._vaos.tile);
+        else this._bindTileAttribs(L, this.hasInstancing);
+
+        if (this.hasInstancing) {
+          this._drawInstanced(this.tileMesh.count, instCount);
+          this.renderStats.drawCalls++;
+        } else {
+          const mCount = this.tileMesh.count;
+          for (let i = 0; i < instCount; i++) {
+            const t = this._visibleTiles[i];
+            const drawCode = t.concealed ? 42 : t.code;
+            gl.uniform2f(L.uCellOffset, (drawCode % ATLAS_COLS) * invCols, Math.floor(drawCode / ATLAS_COLS) * invRows);
+            M4.fromTRS(this.modelMat, t.pos, t.rot[0], t.rot[1], t.rot[2], t.scale, t.scale, t.scale);
+            gl.uniformMatrix4fv(L.uModel, false, this.modelMat);
+            gl.uniform4f(
+              L.uFlags,
+              (!t.concealed && t.showJinGlow) ? 1.0 : 0.0,
+              t.isSelected ? 1.0 : t.isHovered ? 0.65 : t.isLastDiscard ? 0.55 : 0.0,
+              t.isHinted ? 1.0 : 0.0,
+              t.dimAmt || 0.0
+            );
+            gl.uniform2f(L.uEdgeAO, t._aoL || 0.0, t._aoR || 0.0);
+            gl.drawElements(gl.TRIANGLES, mCount, gl.UNSIGNED_SHORT, 0);
+            this.renderStats.drawCalls++;
+          }
+        }
+        this._bindVAO(null);
+      }
+
+      // ----- PASS 3: LOW-COST EMISSIVE GLOW (Active LED + Gold Jin Border) & ACRYLIC DOME -----
       gl.useProgram(this.solidProg);
-      gl.uniformMatrix4fv(this.solidLocs.uVP, false, this.vpMat);
-      gl.uniform3f(this.solidLocs.uEyePos, eye[0], eye[1], eye[2]);
+      gl.uniformMatrix4fv(sL.uVP, false, this.vpMat);
+      gl.uniform3f(sL.uEyePos, eye[0], eye[1], eye[2]);
+      gl.uniform1f(sL.uUseShadow, 0.0);
+      gl.uniform1f(sL.uQuality, isHigh ? 1.0 : 0.0);
+      this._activeSolidKey = '';
       gl.depthMask(false);
-      this._drawSolid(this.boxMesh, [0, lidY + 0.72, 0], lidTilt, 0, 0, 1.48, 0.05, 1.48, [1.0, 0.96, 0.98, 0.22], null, 120, 0.75);
+
+      if (isHigh) {
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+        // Active PEONY AUTO pink turn LED soft additive bloom
+        if (state.phase === 'shuffling') {
+          const pulse = 0.72 + 0.28 * Math.sin(timeSec * 7.0);
+          this._colorTmp[0] = R_LED_RING_HALO[0]; this._colorTmp[1] = R_LED_RING_HALO[1]; this._colorTmp[2] = R_LED_RING_HALO[2];
+          this._colorTmp[3] = R_LED_RING_HALO[3] * pulse;
+          this._drawSolid('plane', 0, lidY + 0.108, 0, lidTilt, 0, 0, 2.75, 1, 2.75, this._colorTmp, null, 1, 0, 2.0, 0);
+        } else if (state.activeSeat >= 0 && state.activeSeat < 4) {
+          const ls = R_LED_SLOTS[state.activeSeat];
+          const pulse = 0.80 + 0.20 * Math.sin(timeSec * 4.5);
+          this._colorTmp[0] = R_LED_HALO[0]; this._colorTmp[1] = R_LED_HALO[1]; this._colorTmp[2] = R_LED_HALO[2];
+          this._colorTmp[3] = R_LED_HALO[3] * pulse;
+          this._drawSolid('plane', ls[0], lidY + 0.112, ls[1], lidTilt, 0, 0, ls[2], 1, ls[3], this._colorTmp, null, 1, 0, 2.0, 0);
+        }
+        // Subtle additive gold bloom behind visible Gold (Jin) wildcard tiles
+        const jp = 0.75 + 0.25 * Math.sin(timeSec * 3.8);
+        this._colorTmp[0] = R_JIN_HALO[0]; this._colorTmp[1] = R_JIN_HALO[1]; this._colorTmp[2] = R_JIN_HALO[2];
+        this._colorTmp[3] = R_JIN_HALO[3] * jp;
+        for (let i = 0; i < jinCount; i++) {
+          const jt = this._jinTiles[i];
+          const sc = jt.scale;
+          this._drawSolid('quadXY', jt.pos[0], jt.pos[1], jt.pos[2], jt.rot[0], jt.rot[1], jt.rot[2], 1.28 * sc, 1.56 * sc, 1, this._colorTmp, null, 1, 0, 2.0, 0);
+        }
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
+
+      // Curved translucent crystal acrylic dice dome (drawn last with blend & Schlick Fresnel!)
+      this._drawSolid('dome', 0, lidY + 0.15, 0, lidTilt, 0, 0, 1, 1, 1, R_DOME_COL, null, 160, 0.90, 0, 4);
       gl.depthMask(true);
+      this._bindVAO(null);
     }
   }
 
@@ -2525,6 +3494,9 @@
     busy: false,
     camPreset: 'cozy',
     botDifficulty: 'casual',
+    tableBump: 0,
+    tableBumpT: 0,
+    tableBumpAmp: 0,
   };
 
   // Create persistent pool of 144 physical TileObj instances
@@ -2543,6 +3515,7 @@
           wobble: 0,
           wobbleVel: 0,
           shakeT: 0,
+          pressT: 0,
           visible: true,
           zone: 'wall',
           seat: -1,
@@ -2624,29 +3597,29 @@
     t.targetScale = endScale;
   }
 
-  // Tier-1 ballistic tile throw with gravity, mid-air tilt spin, felt bounce & stereo clack!
+  // Weighted ballistic tile throw: heavy gravity, deadened felt restitution & slight pitch-slam!
   function launchThrow(t, endPos, endRot, endScale, intensity = 1.0) {
     t.arc = null;
     t.targetPos = [...endPos];
     t.targetRot = [...endRot];
     t.targetScale = endScale;
-    const g = -34.0;
+    const g = -50.0;
     const dx = endPos[0] - t.pos[0];
     const dz = endPos[2] - t.pos[2];
     const dy = endPos[1] - t.pos[1];
-    // Land slightly short so felt skid slides the tile naturally right into its slot!
-    const dur = clamp(0.24 + Math.hypot(dx, dz) * 0.012, 0.24, 0.36);
-    const landingFrac = 0.90;
+    // Land slightly short so weighted felt skid settles the tile firmly into its slot!
+    const dur = clamp(0.19 + Math.hypot(dx, dz) * 0.010, 0.19, 0.30);
+    const landingFrac = 0.92;
     const vx = (dx / dur) * landingFrac;
     const vz = (dz / dur) * landingFrac;
     const vy = (dy - 0.5 * g * dur * dur) / dur;
     t.phys = {
       vx, vy, vz,
-      vrx: (Math.random() - 0.5) * 4.5 * intensity,
-      vrz: (Math.random() - 0.5) * 5.2 * intensity,
+      vrx: (Math.random() - 0.5) * 3.8 * intensity,
+      vrz: (Math.random() - 0.5) * 4.2 * intensity,
       groundY: endPos[1],
       bounces: 0,
-      intensity: clamp(intensity, 0.55, 1.5),
+      intensity: clamp(intensity, 0.55, 1.55),
       settleT: 0,
     };
   }
@@ -2675,6 +3648,9 @@
       t.isSelected = false;
       t.isHovered = false;
       t.isHinted = false;
+      const sideIdx = Math.floor((i % 36) / 2);
+      t._aoL = sideIdx > 0 ? 0.85 : 0;
+      t._aoR = sideIdx < 17 ? 0.85 : 0;
     });
     state.wallSlotOpen = 0.7;
   }
@@ -2718,6 +3694,8 @@
         t.concealed = false;
         t.showJinGlow = (t.code === state.jinCode);
         t.dimAmt = (state.awaitingPlayerDiscard && t.code === state.jinCode && state.dragDiscardHighlight > 0.2) ? 0.18 : 0;
+        t._aoL = (slot > 0 && !(state.dragInsertIdx >= 0 && slot === insertAt + 1)) ? 1.0 : 0.0;
+        t._aoR = (slot < visualCount - 1 && !(state.dragInsertIdx >= 0 && slot === insertAt - 1)) ? 1.0 : 0.0;
       });
     } else {
       pHand.forEach((t, idx) => {
@@ -2730,6 +3708,8 @@
         t.concealed = false;
         t.showJinGlow = (t.code === state.jinCode);
         t.dimAmt = (state.awaitingPlayerDiscard && t.code === state.jinCode && state.dragDiscardHighlight > 0.2) ? 0.18 : 0;
+        t._aoL = (idx > 0 && !isLastDrawn) ? 1.0 : 0.0;
+        t._aoR = (idx < pHand.length - 1 && !(hasDrawnGap && idx === pHand.length - 2)) ? 1.0 : 0.0;
       });
     }
 
@@ -2754,6 +3734,8 @@
         t.targetScale = sc;
         t.concealed = !revealAll; // NO PEEKING on both faces!
         t.showJinGlow = revealAll && (t.code === state.jinCode);
+        t._aoL = idx > 0 ? 0.9 : 0.0;
+        t._aoR = idx < h.length - 1 ? 0.9 : 0.0;
       });
     }
 
@@ -2777,6 +3759,8 @@
           t.targetScale = bs;
           t.concealed = false;
           t.showJinGlow = false;
+          t._aoL = col > 0 ? 0.65 : 0.0;
+          t._aoR = (col < 9 && idx < bCount - 1) ? 0.65 : 0.0;
         });
 
         if (totalMeldTiles > 0) {
@@ -2797,12 +3781,15 @@
           }
           let cursor = rightAnchor - 0.44 * ms;
           for (const meld of melds) {
-            for (const t of meld.tiles) {
+            for (let mi = 0; mi < meld.tiles.length; mi++) {
+              const t = meld.tiles[mi];
               t.targetPos = [cursor, 0.21, 7.06];
               t.targetRot = [-Math.PI / 2, 0, 0];
               t.targetScale = ms;
               t.concealed = false;
               t.showJinGlow = false;
+              t._aoL = mi < meld.tiles.length - 1 ? 0.72 : 0.0;
+              t._aoR = mi > 0 ? 0.72 : 0.0;
               cursor -= mStep;
             }
             cursor -= mGap;
@@ -2833,6 +3820,8 @@
           t.targetScale = bs;
           t.concealed = false;
           t.showJinGlow = false;
+          t._aoL = (idx % 8) > 0 ? 0.65 : 0.0;
+          t._aoR = ((idx % 8) < 7 && idx < bCount - 1) ? 0.65 : 0.0;
         });
 
         if (totalMeldTiles > 0) {
@@ -2853,7 +3842,8 @@
           }
           let cursor = meldOuter + 0.44 * ms;
           for (const meld of melds) {
-            for (const t of meld.tiles) {
+            for (let mi = 0; mi < meld.tiles.length; mi++) {
+              const t = meld.tiles[mi];
               const isHidden = meld.type === 'ckong' && !revealAll;
               const rx = isHidden ? Math.PI / 2 : -Math.PI / 2;
               if (s === 1) {
@@ -2869,6 +3859,8 @@
               t.targetScale = ms;
               t.concealed = isHidden; // Concealed kong stays facedown & masked for other players!
               t.showJinGlow = false;
+              t._aoL = mi > 0 ? 0.72 : 0.0;
+              t._aoR = mi < meld.tiles.length - 1 ? 0.72 : 0.0;
               cursor += mStep;
             }
             cursor += mGap;
@@ -2906,6 +3898,8 @@
         t.concealed = false;
         t.isLastDiscard = (t === state.lastDiscardTile);
         t.showJinGlow = false;
+        t._aoL = 0.0;
+        t._aoR = 0.0;
       });
     }
 
@@ -3157,6 +4151,9 @@
       t.visible = true;
       t.arc = null;
       t._yawJitter = (Math.random() - 0.5) * 0.08;
+      const sideIdx = Math.floor((idx % 36) / 2);
+      t._aoL = sideIdx > 0 ? 0.85 : 0;
+      t._aoR = sideIdx < 17 ? 0.85 : 0;
     });
 
     // STEP 3: Open 4 elevator slits & rise the 4 gleaming double-stacked walls straight up!
@@ -3725,6 +4722,8 @@
     tile.isHinted = false;
     tile.showJinGlow = false;
     tile.dimAmt = 0;
+    tile._aoL = 0;
+    tile._aoR = 0;
 
     state.lastDiscardTile = tile;
     state.lastDiscardSeat = seat;
@@ -4327,7 +5326,8 @@
     if (hit) {
       pointerMode = 'tile';
       downTile = hit;
-      sfx.playPick();
+      hit.pressT = 0.085; // Brief tactile downward press-in before pop-up!
+      sfx.playPick(sfx.panFromX(hit.pos[0]));
     } else {
       pointerMode = 'orbit';
       downTile = null;
@@ -4425,8 +5425,8 @@
         state.dragInsertIdx = -1;
 
         if (dropZ < 6.95 && state.awaitingPlayerDiscard) {
-          // Dropped forward onto the pink felt -> velocity-mapped ballistic DISCARD!
-          const tossInt = clamp(0.82 + (state.dragSpeed || 0) * 0.48, 0.78, 1.42);
+          // Dropped forward onto the pink felt -> velocity-mapped heavy ballistic DISCARD!
+          const tossInt = clamp(0.76 + (state.dragSpeed || 0) * 0.56, 0.74, 1.48);
           state.dragSpeed = 0;
           t.isSelected = false;
           state.selectedTile = null;
@@ -4460,11 +5460,13 @@
         lastClickTile = t;
 
         if (isSecondClick && state.awaitingPlayerDiscard) {
-          executeDiscard(0, t);
+          executeDiscard(0, t, 1.18); // Authoritative double-click slam discard!
         } else {
           if (state.selectedTile && state.selectedTile !== t) state.selectedTile.isSelected = false;
           state.selectedTile = t;
           t.isSelected = true;
+          const sIdx = state.hands[0].indexOf(t);
+          if (sIdx >= 0) kickRackWobble(state.hands[0], sIdx, 0.65);
           showTooltip(t);
           computeSeatLayouts(false);
         }
@@ -4560,6 +5562,23 @@
     updateTenpaiUI();
     showToast(showCornerLabels ? 'Corner numbers ON (easy reading)' : 'Classic tile faces', 1300);
   });
+
+  const gfxBtn = document.getElementById('btn-graphics');
+  const syncGfxBtn = () => {
+    if (!gfxBtn) return;
+    const isHigh = renderer.graphicsMode === 'high';
+    gfxBtn.textContent = isHigh ? '✨ High' : '⚡ Fast';
+    gfxBtn.classList.toggle('active', isHigh);
+  };
+  syncGfxBtn();
+  if (gfxBtn) {
+    gfxBtn.addEventListener('click', () => {
+      const next = renderer.graphicsMode === 'high' ? 'fast' : 'high';
+      renderer.setGraphicsMode(next);
+      syncGfxBtn();
+      showToast(next === 'high' ? 'Graphics: High (shadows, PBR & glow)' : 'Graphics: Fast (max FPS mode)', 1500);
+    });
+  }
 
   document.getElementById('btn-audio').addEventListener('click', (e) => {
     sfx.muted = !sfx.muted;
@@ -6171,13 +7190,32 @@
   updateRemainingWallUI();
 
   let prevTime = performance.now();
+  let fpsFrames = 0;
+  let fpsStart = prevTime;
   function frame(now) {
     const dt = Math.min((now - prevTime) / 1000, 0.05);
     prevTime = now;
     const tSec = now * 0.001;
+    fpsFrames++;
+    if (now - fpsStart >= 1000) {
+      const fps = Math.round((fpsFrames * 1000) / (now - fpsStart));
+      fpsFrames = 0;
+      fpsStart = now;
+      const st = renderer.renderStats;
+      glCanvas.dataset.renderStats = JSON.stringify({
+        fps,
+        mode: st.mode,
+        drawCalls: st.drawCalls,
+        tiles: st.tileCount,
+        webgl2: st.webgl2,
+        instanced: st.instanced,
+        shadows: st.shadows,
+      });
+    }
 
-    // Spin 3D dice while rolling & bounce cleanly to rest!
-    state.dice.forEach((d, i) => {
+    // Spin 3D dice while rolling & bounce cleanly to rest! (Zero-alloc indexed loop)
+    for (let i = 0; i < 2; i++) {
+      const d = state.dice[i];
       if (state.diceSpinning) {
         d.rx += dt * (15 + i * 3);
         d.ry += dt * (11 - i * 2);
@@ -6197,54 +7235,69 @@
           }
         }
       }
-    });
+    }
 
-    // Update all 144 tile springs, Tier-1 ballistic throws, wobble & Gold shake!
+    // Unconditionally-stable analytical micro-impact table thump impulse (~130ms settle, zero alloc!)
+    if (state.tableBumpT > 0) {
+      state.tableBumpT = Math.max(0, state.tableBumpT - dt);
+      const el = 0.13 - state.tableBumpT;
+      state.tableBump = state.tableBumpT > 0
+        ? -state.tableBumpAmp * Math.exp(-el * 34.0) * Math.sin(el * 52.0 + 0.35)
+        : 0;
+    } else {
+      state.tableBump = 0;
+    }
+
+    // Update all 144 tile springs, weighted ballistic throws, wobble, press-in & Gold shake!
     // Exponential damping makes motion identical across 60Hz, 120Hz ProMotion & 144Hz displays!
-    const follow = 1 - Math.exp(-13.5 * dt);
+    const follow = 1 - Math.exp(-17.5 * dt);
     for (let i = 0; i < state.tiles.length; i++) {
       const t = state.tiles[i];
 
       if (t === state.draggingTile && state.dragTargetPos) {
         const vx = state.dragTargetPos[0] - t.pos[0];
         const vz = state.dragTargetPos[2] - t.pos[2];
-        t.pos[0] = lerp(t.pos[0], state.dragTargetPos[0], clamp(dt * 20, 0, 1));
-        t.pos[1] = lerp(t.pos[1], state.dragTargetPos[1], clamp(dt * 20, 0, 1));
-        t.pos[2] = lerp(t.pos[2], state.dragTargetPos[2], clamp(dt * 20, 0, 1));
-        t.rot[0] = lerp(t.rot[0], clamp(-0.55 + vz * 0.4, -1.2, 0.2), clamp(dt * 14, 0, 1));
-        t.rot[1] = lerp(t.rot[1], clamp(vx * 0.2, -0.3, 0.3), clamp(dt * 14, 0, 1));
-        t.rot[2] = lerp(t.rot[2], clamp(-vx * 0.32, -0.45, 0.45), clamp(dt * 14, 0, 1));
-        t.scale = lerp(t.scale, 1.05, clamp(dt * 14, 0, 1));
+        t.pos[0] = lerp(t.pos[0], state.dragTargetPos[0], clamp(dt * 22, 0, 1));
+        t.pos[1] = lerp(t.pos[1], state.dragTargetPos[1], clamp(dt * 22, 0, 1));
+        t.pos[2] = lerp(t.pos[2], state.dragTargetPos[2], clamp(dt * 22, 0, 1));
+        t.rot[0] = lerp(t.rot[0], clamp(-0.55 + vz * 0.4, -1.2, 0.2), clamp(dt * 16, 0, 1));
+        t.rot[1] = lerp(t.rot[1], clamp(vx * 0.2, -0.3, 0.3), clamp(dt * 16, 0, 1));
+        t.rot[2] = lerp(t.rot[2], clamp(-vx * 0.32, -0.45, 0.45), clamp(dt * 16, 0, 1));
+        t.scale = lerp(t.scale, 1.05, clamp(dt * 16, 0, 1));
         continue;
       }
 
       if (t.phys) {
         const ph = t.phys;
-        ph.vy -= 34.0 * dt;
+        ph.vy -= 50.0 * dt;
         t.pos[0] += ph.vx * dt;
         t.pos[1] += ph.vy * dt;
         t.pos[2] += ph.vz * dt;
-        t.rot[0] = lerp(t.rot[0], t.targetRot[0], clamp(dt * 10, 0, 1)) + ph.vrx * dt * 0.35;
-        t.rot[1] = lerp(t.rot[1], t.targetRot[1], clamp(dt * 10, 0, 1));
-        t.rot[2] = lerp(t.rot[2], t.targetRot[2], clamp(dt * 10, 0, 1)) + ph.vrz * dt * 0.35;
-        t.scale = lerp(t.scale, t.targetScale, clamp(dt * 14, 0, 1));
+        t.rot[0] = lerp(t.rot[0], t.targetRot[0], clamp(dt * 13, 0, 1)) + ph.vrx * dt * 0.32;
+        t.rot[1] = lerp(t.rot[1], t.targetRot[1], clamp(dt * 13, 0, 1));
+        t.rot[2] = lerp(t.rot[2], t.targetRot[2], clamp(dt * 13, 0, 1)) + ph.vrz * dt * 0.32;
+        t.scale = lerp(t.scale, t.targetScale, clamp(dt * 16, 0, 1));
 
         if (t.pos[1] <= ph.groundY) {
           t.pos[1] = ph.groundY;
           const pan = sfx.panFromX(t.pos[0]);
           if (ph.bounces === 0) {
             sfx.playDiscard(pan, ph.intensity);
+            // Subtle tactile table thump impulse + slight forward pitch-slam into velvet felt!
+            state.tableBumpAmp = clamp(0.042 + ph.intensity * 0.036, 0.04, 0.092);
+            state.tableBumpT = 0.13;
+            t.rot[0] += 0.16 * ph.intensity;
           } else if (ph.bounces === 1) {
-            sfx.playBounce(pan, ph.intensity * 0.52);
+            sfx.playBounce(pan, ph.intensity * 0.46);
           }
           ph.bounces++;
-          ph.vy = -ph.vy * 0.30;
-          ph.vx *= 0.28;
-          ph.vz *= 0.28;
-          ph.vrx *= 0.25;
-          ph.vrz *= 0.25;
-          if (ph.bounces >= 2 || Math.abs(ph.vy) < 1.05) {
-            t.phys = null; // Smoothly snap rest via spring below!
+          ph.vy = -ph.vy * 0.19;
+          ph.vx *= 0.20;
+          ph.vz *= 0.20;
+          ph.vrx *= 0.18;
+          ph.vrz *= 0.18;
+          if (ph.bounces >= 2 || Math.abs(ph.vy) < 1.15) {
+            t.phys = null; // Settle cleanly with weighted spring below!
           }
         }
         continue;
@@ -6266,7 +7319,7 @@
 
       // Damped harmonic wobble when neighboring rack tiles get bumped!
       if (Math.abs(t.wobble) > 0.001 || Math.abs(t.wobbleVel) > 0.001) {
-        const springF = -165 * t.wobble - 15 * t.wobbleVel;
+        const springF = -185 * t.wobble - 16 * t.wobbleVel;
         t.wobbleVel += springF * dt;
         t.wobble += t.wobbleVel * dt;
       } else {
@@ -6277,6 +7330,15 @@
       t.rot[1] = lerp(t.rot[1], t.targetRot[1], follow);
       t.rot[2] = lerp(t.rot[2], t.targetRot[2], follow) + t.wobble * 0.09;
       t.scale = lerp(t.scale, t.targetScale, follow);
+
+      // Brief tactile downward/inward press-in on click before tile pops up!
+      if (t.pressT > 0) {
+        t.pressT = Math.max(0, t.pressT - dt);
+        const pAmt = Math.sin((t.pressT / 0.085) * Math.PI);
+        t.pos[1] -= pAmt * 0.16;
+        t.pos[2] += pAmt * 0.06;
+        t.rot[0] += pAmt * 0.09;
+      }
 
       // Springy reject shake when trying to discard a Gold (Jin) wildcard!
       if (t.shakeT > 0) {

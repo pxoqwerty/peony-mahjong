@@ -1234,6 +1234,7 @@
 
     @media (max-width: 1080px) {
       #hint-strip { display: none; }
+      #status-toast { top: 156px; }
     }
 
     @media (max-width: 720px) {
@@ -1241,6 +1242,7 @@
       .seat-left, .seat-right { top: 36%; }
       .top-right { gap: 4px; }
       .tool-btn { height: 32px; padding: 0 9px; font-size: 11px; }
+      #status-toast { top: 146px; }
     }
   </style>
 </head>
@@ -1283,6 +1285,7 @@
       <button class="tool-btn" id="btn-zoom-out" title="Zoom out (−)">－</button>
       <button class="tool-btn" id="btn-chat" title="Toggle chat & live action log">💬 Chat<span class="unread-dot" id="chat-unread"></span></button>
       <button class="tool-btn active" id="btn-labels" title="Show easy corner numbers on tiles">123</button>
+      <button class="tool-btn active" id="btn-graphics" title="Switch graphics quality (High: shadows & PBR / Fast: max FPS)">✨ High</button>
       <button class="tool-btn" id="btn-audio" title="Toggle sound effects">🔊 SFX</button>
       <button class="tool-btn" id="btn-shuffle" title="Drop tiles into the auto table & deal a new round">♻ Shuffle</button>
       <button class="tool-btn" id="btn-rules" title="Easy Fujian Mahjong Rules">? Rules</button>
