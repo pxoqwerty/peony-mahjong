@@ -1136,22 +1136,21 @@
   // =========================================================================
 
   // Static material palettes & geometry constants (zero per-frame allocations!)
-  const R_CABINET_COL   = new Float32Array([0.94, 0.60, 0.72, 1.0]);
-  const R_BASE_TRIM     = new Float32Array([0.89, 0.69, 0.58, 1.0]);
-  const R_RAIL_COL      = new Float32Array([0.96, 0.65, 0.76, 1.0]);
-  const R_GOLD_TRIM     = new Float32Array([0.92, 0.73, 0.61, 1.0]);
-  const R_COASTER_OUTER = new Float32Array([0.95, 0.81, 0.74, 1.0]);
-  const R_COASTER_INNER = new Float32Array([0.85, 0.47, 0.61, 1.0]);
+  const R_CABINET_COL   = new Float32Array([0.84, 0.44, 0.59, 1.0]);
+  const R_BASE_TRIM     = new Float32Array([0.80, 0.58, 0.46, 1.0]);
+  const R_RAIL_COL      = new Float32Array([0.86, 0.47, 0.62, 1.0]);
+  const R_GOLD_TRIM     = new Float32Array([0.85, 0.63, 0.50, 1.0]);
+  const R_COASTER_OUTER = new Float32Array([0.86, 0.68, 0.60, 1.0]);
+  const R_COASTER_INNER = new Float32Array([0.74, 0.36, 0.50, 1.0]);
   const R_WHITE         = new Float32Array([1.0, 1.0, 1.0, 1.0]);
-  const R_PIT_COL       = new Float32Array([0.16, 0.05, 0.10, 1.0]);
-  const R_SLOT_OPEN_COL = new Float32Array([0.28, 0.10, 0.17, 1.0]);
-  const R_SLOT_SHUT_COL = new Float32Array([0.81, 0.46, 0.59, 1.0]);
-  const R_CONSOLE_BODY  = new Float32Array([0.95, 0.77, 0.84, 1.0]);
+  const R_PIT_COL       = new Float32Array([0.14, 0.04, 0.09, 1.0]);
+  const R_SLOT_OPEN_COL = new Float32Array([0.24, 0.08, 0.15, 1.0]);
+  const R_SLOT_SHUT_COL = new Float32Array([0.72, 0.38, 0.51, 1.0]);
+  const R_CONSOLE_BODY  = new Float32Array([0.85, 0.60, 0.70, 1.0]);
   const R_DOME_COL      = new Float32Array([1.0, 0.96, 0.98, 0.24]);
   const R_DROP_OK       = new Float32Array([1.0, 0.88, 0.94, 0.34]);
   const R_DROP_BLOCK    = new Float32Array([0.98, 0.76, 0.22, 0.30]);
   const R_CAB_SHADOW    = new Float32Array([0.40, 0.11, 0.22, 0.28]);
-  const R_DISCARD_HALO  = new Float32Array([1.0, 0.42, 0.68, 0.46]);
   const R_LED_HALO      = new Float32Array([1.0, 0.22, 0.56, 0.68]);
   const R_LED_RING_HALO = new Float32Array([1.0, 0.34, 0.66, 0.44]);
   const R_JIN_HALO      = new Float32Array([1.0, 0.76, 0.22, 0.34]);
@@ -1175,8 +1174,11 @@
     vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
     vec3 toSRGB(vec3 c) { return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)); }
     vec3 acesFilm(vec3 x) {
-      vec3 e = x * 0.86;
-      return clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), 0.0, 1.0);
+      vec3 e = x * 0.76;
+      vec3 mapped = clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), 0.0, 1.0);
+      // Gentle post-ACES chroma lift prevents pinks/ivory from washing out toward white!
+      float l = dot(mapped, vec3(0.299, 0.587, 0.114));
+      return clamp(mix(vec3(l), mapped, 1.15), 0.0, 1.0);
     }
     float schlickF(float cosT, float f0) {
       return f0 + (1.0 - f0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
@@ -1486,7 +1488,7 @@
             vec2 padMin = vCellOffset + vec2(0.002);
             vec2 padMax = vCellOffset + uCellSize - vec2(0.002);
             vec2 uv = clamp(vCellOffset + vUV * uCellSize, padMin, padMax);
-            baseSrgb = texture2D(uTex, uv).rgb;
+            baseSrgb = texture2D(uTex, uv).rgb * vec3(0.95, 0.91, 0.88);
             float lum = dot(baseSrgb, vec3(0.299, 0.587, 0.114));
 
             if (uQuality > 0.5) {
@@ -1525,7 +1527,7 @@
           } else if (vPart > 1.5) {
             // Glossy blush-pink acrylic back layer (Bakelite/acrylic translucency & crisp polish!)
             vec2 uv = uBackOffset + vUV * uCellSize;
-            baseSrgb = vPart > 2.5 ? vec3(0.95, 0.57, 0.71) : texture2D(uTex, uv).rgb;
+            baseSrgb = vPart > 2.5 ? vec3(0.88, 0.44, 0.62) : texture2D(uTex, uv).rgb * vec3(0.96, 0.89, 0.92);
             rough = vPart > 2.5 ? 0.14 : 0.11;
             sssAmt = 0.34;
             sssTint = vec3(1.0, 0.34, 0.56);
@@ -1535,9 +1537,9 @@
               emissive += vec3(0.18, 0.11, 0.02);
             }
           } else {
-            // Warm creamy porcelain body & sides (toned down so whites never blow out)
-            baseSrgb = vec3(0.955, 0.916, 0.888);
-            rough = 0.23;
+            // Warm weighted bone/ivory porcelain body & sides (rich cream, zero harsh white)
+            baseSrgb = vec3(0.90, 0.84, 0.79);
+            rough = 0.24;
             sssAmt = 0.28;
             sssTint = vec3(1.0, 0.78, 0.62);
             // Subtle seam AO right where ivory meets the pink acrylic back layer (z = -0.07)
@@ -1587,12 +1589,12 @@
           // Softer shadow floor keeps porcelain pastel-rose rather than muddy black
           float keyVis = mix(0.46, 1.0, shadow);
 
-          vec3 col = diffAlb * ambColor * 0.45 * ao
-            + diffAlb * vec3(0.96, 0.89, 0.83) * diffWrap * 0.62 * keyVis
-            + baseCol * sssTint * backScatter * 0.46 * keyVis
-            + diffAlb * vec3(0.84, 0.78, 0.94) * dFill * 0.17 * ao
-            + mix(vec3(0.98, 0.93, 0.90), baseCol, metallic) * (spec + clearcoat) * 0.84 * keyVis
-            + vec3(1.0, 0.88, 0.93) * (F * 0.24 + specRim * ao)
+          vec3 col = diffAlb * ambColor * 0.36 * ao
+            + diffAlb * vec3(0.96, 0.88, 0.81) * diffWrap * 0.52 * keyVis
+            + baseCol * sssTint * backScatter * 0.30 * keyVis
+            + diffAlb * vec3(0.82, 0.74, 0.92) * dFill * 0.14 * ao
+            + mix(vec3(0.96, 0.90, 0.86), baseCol, metallic) * (spec + clearcoat) * 0.72 * keyVis
+            + vec3(0.98, 0.82, 0.89) * (F * 0.14 + specRim * 0.75 * ao)
             + emissive;
 
           if (glow > 0.01) {
@@ -1724,7 +1726,7 @@
               N = normalize(N + vec3((wx + grain) * 0.068 * distFade, 0.0, (wz - grain) * 0.068 * distFade));
             }
             float rPool = length(vUV - 0.5);
-            baseSrgb *= vec3(0.94, 0.79, 0.86) * mix(1.03, 0.78, smoothstep(0.06, 0.72, rPool));
+            baseSrgb *= vec3(0.90, 0.72, 0.79) * mix(1.00, 0.72, smoothstep(0.06, 0.72, rPool));
             // Cabinet rail perimeter & 4-corner AO
             float edgeMax = max(abs(vWorldPos.x), abs(vWorldPos.z));
             float railAO = smoothstep(8.2, 9.68, edgeMax);
@@ -1734,7 +1736,7 @@
             float pitEdge = max(abs(vWorldPos.x), abs(vWorldPos.z));
             float pitRing = smoothstep(2.20, 1.72, pitEdge) * smoothstep(1.38, 1.66, pitEdge);
             ao *= (1.0 - pitRing * (0.16 + 0.34 * uPitOpen));
-            velvetSheen = 0.13;
+            velvetSheen = 0.08;
           } else if (uMatType > 1.5 && uMatType < 2.5) {
             // Satin brushed rose-gold metallic trim (no high-frequency diagonal aliasing!)
             metallic = 0.72;
@@ -1755,8 +1757,8 @@
             float sp1 = pow(max(dot(N, H), 0.0001), 190.0);
             vec3 H2 = normalize(normalize(vec3(-0.55, 0.72, -0.42)) + V);
             float sp2 = pow(max(dot(N, H2), 0.0001), 110.0);
-            vec3 colD = vec3(1.0, 0.96, 0.98) * (0.10 + 1.55 * sp1 + 0.72 * sp2) + vec3(1.0, 0.86, 0.93) * fD * 1.05;
-            float alphaD = clamp(0.02 + fD * 0.44 + sp1 * 0.55 + sp2 * 0.24, 0.0, 0.72);
+            vec3 colD = vec3(1.0, 0.94, 0.97) * (0.06 + 1.15 * sp1 + 0.52 * sp2) + vec3(0.98, 0.80, 0.89) * fD * 0.70;
+            float alphaD = clamp(0.02 + fD * 0.38 + sp1 * 0.45 + sp2 * 0.20, 0.0, 0.64);
             gl_FragColor = vec4(toSRGB(acesFilm(colD)), alphaD);
             return;
           } else {
@@ -1776,18 +1778,18 @@
           float keyVis = mix(0.45, 1.0, shadow);
 
           float spec = pow(max(dot(N, H), 0.0001), specPow);
-          float clearcoat = pow(max(dot(N, H), 0.0001), specPow * 2.3) * 0.34;
+          float clearcoat = pow(max(dot(N, H), 0.0001), specPow * 2.3) * 0.24;
           vec3 f0 = mix(vec3(0.042), baseCol, metallic);
           vec3 F = schlickF3(ndv, f0);
           float sheen = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.8) * velvetSheen;
 
           vec3 diffAlb = baseCol * (1.0 - metallic * 0.72);
           vec3 amb = mix(vec3(0.55, 0.38, 0.48), vec3(1.0, 0.94, 0.96), hemi);
-          vec3 col = diffAlb * amb * 0.45 * ao
-            + diffAlb * vec3(0.96, 0.89, 0.83) * ndl * 0.60 * keyVis
-            + diffAlb * vec3(0.84, 0.78, 0.94) * dFill * 0.16 * ao
-            + mix(vec3(0.98, 0.93, 0.91), baseCol, metallic) * (spec + clearcoat) * (specAmp * 0.86) * keyVis
-            + vec3(1.0, 0.85, 0.92) * (F * (specAmp * 0.36) + sheen * ao)
+          vec3 col = diffAlb * amb * 0.36 * ao
+            + diffAlb * vec3(0.96, 0.88, 0.81) * ndl * 0.52 * keyVis
+            + diffAlb * vec3(0.82, 0.74, 0.92) * dFill * 0.13 * ao
+            + mix(vec3(0.96, 0.90, 0.88), baseCol, metallic) * (spec + clearcoat) * (specAmp * 0.74) * keyVis
+            + vec3(0.98, 0.80, 0.89) * (F * (specAmp * 0.22) + sheen * ao)
             + emissive;
 
           gl_FragColor = vec4(toSRGB(acesFilm(col)), alpha);
@@ -2552,7 +2554,7 @@
           instCell[instCount * 2 + 1] = Math.floor(drawCode / ATLAS_COLS) * invRows;
           const isJin = (!t.concealed && t.showJinGlow) ? 1.0 : 0.0;
           instFlags[instCount * 4] = isJin;
-          instFlags[instCount * 4 + 1] = t.isSelected ? 1.0 : t.isHovered ? 0.65 : t.isLastDiscard ? 0.55 : 0.0;
+          instFlags[instCount * 4 + 1] = t.isSelected ? 1.0 : t.isHovered ? 0.65 : 0.0;
           instFlags[instCount * 4 + 2] = t.isHinted ? 1.0 : 0.0;
           instFlags[instCount * 4 + 3] = t.dimAmt || 0.0;
           instAO[instCount * 2] = t._aoL || 0.0;
@@ -2715,18 +2717,6 @@
         gl.depthMask(true);
       }
 
-      // Pulsing pink spotlight halo under the newest discarded tile
-      if (state.lastDiscardTile && state.lastDiscardTile.visible && state.lastDiscardTile.zone === 'discard') {
-        const ld = state.lastDiscardTile;
-        const p = 0.65 + 0.35 * Math.sin(timeSec * 5.8);
-        const hs = 1.0 + 0.10 * Math.sin(timeSec * 5.8);
-        this._colorTmp[0] = R_DISCARD_HALO[0]; this._colorTmp[1] = R_DISCARD_HALO[1]; this._colorTmp[2] = R_DISCARD_HALO[2];
-        this._colorTmp[3] = R_DISCARD_HALO[3] * p;
-        gl.depthMask(false);
-        this._drawSolid('plane', ld.pos[0], 0.022, ld.pos[2], 0, ld.rot[1], 0, 1.22 * hs, 1, 1.48 * hs, this._colorTmp, null, 1, 0, 2.0, 0);
-        gl.depthMask(true);
-      }
-
       // Fallback oval contact shadows ONLY when Fast mode or shadow maps are unsupported (1 instanced draw!)
       if (!useShadow) {
         gl.depthMask(false);
@@ -2821,7 +2811,7 @@
             gl.uniform4f(
               L.uFlags,
               (!t.concealed && t.showJinGlow) ? 1.0 : 0.0,
-              t.isSelected ? 1.0 : t.isHovered ? 0.65 : t.isLastDiscard ? 0.55 : 0.0,
+              t.isSelected ? 1.0 : t.isHovered ? 0.65 : 0.0,
               t.isHinted ? 1.0 : 0.0,
               t.dimAmt || 0.0
             );
